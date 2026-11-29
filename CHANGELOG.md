@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/f0reachARR/chloe/compare/v0.2.0...v0.3.0) (2026-11-29)
+
+
+### Features
+
+* **gateway:** add --keep-origin to pass a published page's own Origin unchanged ([#17](https://github.com/f0reachARR/chloe/issues/17)) ([c476ccb](https://github.com/f0reachARR/chloe/commit/c476ccba2b24c6d4e489155c155fc3c94ea68692))
+
+
+### Bug Fixes
+
+* **ci:** リリース時に web/openapi.json の版も release-please で上げる ([#13](https://github.com/f0reachARR/chloe/issues/13)) ([67bbab6](https://github.com/f0reachARR/chloe/commit/67bbab691d371ab522d47fd3b8f0335a58ebd2ad))
+
 ## [0.2.0](https://github.com/f0reachARR/chloe/compare/v0.1.0...v0.2.0) (2026-11-02)
 
 
