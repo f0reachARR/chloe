@@ -2800,7 +2800,7 @@
           },
           "keep_origin": {
             "type": "boolean",
-            "description": "Pass the page's own `Origin` unchanged instead of rewriting it to `localhost:<port>`."
+            "description": "Pass `Host` and the page's own `Origin` unchanged instead of rewriting them to\n`localhost:<port>`."
           },
           "port": {
             "type": "integer",

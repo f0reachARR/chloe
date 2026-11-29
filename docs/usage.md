@@ -438,7 +438,7 @@ Only ports published inside the VM can be opened.
 ```sh
 chloe-ask port publish 5173            # prints the URL (https://k3x7q2m5vbtd.chloe-preview.example.net/)
 chloe-ask port publish 8443 --https    # when the server speaks HTTPS (its certificate is not verified)
-chloe-ask port publish 3000 --keep-origin  # pass the page's own Origin unchanged (see below)
+chloe-ask port publish 3000 --keep-origin  # pass Host and Origin as the public host (see below)
 chloe-ask port list
 chloe-ask port unpublish 5173
 ```
@@ -450,9 +450,10 @@ A published port stays published until you unpublish it, and if the VM is stoppe
 If the server is not running, you get 502.
 
 - **Listening only on `localhost` is fine**: The gateway connects to `localhost:<port>` from inside the VM. You do not need to listen on `0.0.0.0`.
-- **`Host` becomes `localhost:<port>`**: So that development servers do not reject an unknown `Host`, it matches what you would see opening the page inside the VM. The original host arrives in `X-Forwarded-Host`. `X-Forwarded-Proto` also reflects how the gateway talks to the server inside the VM (`https` if published with `--https`, otherwise `http`), not the public URL. If the app builds its own URL from `Host`, it will be a `localhost` URL.
+- **`Host` becomes `localhost:<port>`**: So that development servers do not reject an unknown `Host`, it matches what you would see opening the page inside the VM. The original host arrives in `X-Forwarded-Host`. `X-Forwarded-Proto` also reflects how the gateway talks to the server inside the VM (`https` if published with `--https`, otherwise `http`), not the public URL. If the app builds its own URL from `Host`, it will be a `localhost` URL, unless you publish with `--keep-origin` (below).
 - **The user's IP address arrives in `X-Forwarded-For`**: The address of the peer that connected to the gateway is appended at the end. If you put a reverse proxy in front, it follows the value that proxy added. The leading entries can be written by the user, so only count from the end when deciding what to trust.
-- **The page's own `Origin` also becomes `localhost:<port>`**: Servers that check `Origin`, such as Vite's HMR WebSocket, work without configuration changes. The `Origin` of requests from other origins arrives unchanged. If the app must see its public origin (for example, it compares `Origin` against its configured public URL for CSRF protection), publish with `--keep-origin`; the `Origin` then arrives as `https://<name>.<domain>` unchanged. `Host` is still rewritten.
+- **The page's own `Origin` also becomes `localhost:<port>`**: Servers that check `Origin`, such as Vite's HMR WebSocket, work without configuration changes. The `Origin` of requests from other origins arrives unchanged.
+- **`--keep-origin` keeps the public host**: If the app must see its public host (for example, it compares `Origin` against its configured public URL for CSRF protection, or builds URLs from `Host`), publish with `--keep-origin`. Then neither header is rewritten: `Host` arrives as `<name>.<domain>` (with the port if the proxy URL has one) and the page's own `Origin` as `https://<name>.<domain>`. Development servers that check `Host`, such as Vite, must then allow that host (`server.allowedHosts`). `X-Forwarded-Proto` still reflects how the gateway talks to the server inside the VM.
 - **chloe's authentication does not reach the VM**: The proxy host's cookie (`chloe_proxy`) and an `Authorization` header carrying a chloe token are removed before the request is passed to the server inside the VM. Cookies the app sets itself arrive unchanged.
 - **A separate origin per port**: The hostname is a random name (12 characters) per published port and contains neither the workspace nor the port. A page on one port cannot read cookies for other ports or for the web UI. Republishing with a different `--https` or `--keep-origin` keeps the name; unpublishing and then publishing gives a new name (the old URL stops working).
 - **Not usable from other sites' pages**: If a script on another port's or another site's page opens a WebSocket with the user's cookie, or sends a non-GET request via a form or `fetch`, it is refused (403). Requests from the page itself and opening the page from a link go through.

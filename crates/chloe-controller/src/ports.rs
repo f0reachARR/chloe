@@ -50,7 +50,8 @@ pub struct PublishedPort {
     pub workspace_id: i64,
     pub port: u16,
     pub scheme: Scheme,
-    /// Pass the page's own `Origin` unchanged instead of rewriting it to `localhost:<port>`.
+    /// Pass `Host` and the page's own `Origin` unchanged instead of rewriting them to
+    /// `localhost:<port>`.
     pub keep_origin: bool,
     /// プロキシのホスト名に使うランダムな名前。
     #[serde(skip)]
@@ -68,8 +69,8 @@ pub struct NewPort {
     pub port: u16,
     #[serde(default)]
     pub scheme: Scheme,
-    /// Pass the page's own `Origin` unchanged (by default the proxy rewrites it to
-    /// `<scheme>://localhost:<port>`).
+    /// Pass `Host` and the page's own `Origin` unchanged (by default the proxy rewrites them to
+    /// `localhost:<port>`).
     #[serde(default)]
     pub keep_origin: bool,
 }
@@ -132,13 +133,18 @@ impl ProxyBase {
         format!("{name}.{}", self.domain)
     }
 
-    /// 公開したポートのオリジン (`https://k3x7q2m5vbtd.preview.example.com`)。
-    pub fn origin(&self, name: &str) -> String {
+    /// The published port's `Host` as the browser sends it (with the port written in the URL).
+    pub fn authority(&self, name: &str) -> String {
         let host = self.host(name);
         match self.port {
-            Some(p) => format!("{}://{host}:{p}", self.scheme),
-            None => format!("{}://{host}", self.scheme),
+            Some(p) => format!("{host}:{p}"),
+            None => host,
         }
+    }
+
+    /// 公開したポートのオリジン (`https://k3x7q2m5vbtd.preview.example.com`)。
+    pub fn origin(&self, name: &str) -> String {
+        format!("{}://{}", self.scheme, self.authority(name))
     }
 
     /// 要求の `Host` (ポートが付いていてもよい) がプロキシのホストなら、その名前を返す。
@@ -317,6 +323,14 @@ mod tests {
         assert_eq!(
             local.origin("abcdefghijkl"),
             "http://abcdefghijkl.preview.localhost:8080"
+        );
+        assert_eq!(
+            local.authority("abcdefghijkl"),
+            "abcdefghijkl.preview.localhost:8080"
+        );
+        assert_eq!(
+            base.authority("k3x7q2m5vbtd"),
+            "k3x7q2m5vbtd.preview.example.com"
         );
         assert_eq!(
             local

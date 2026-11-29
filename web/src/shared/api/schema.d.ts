@@ -699,7 +699,10 @@ export interface components {
              * @description UNIX 時刻 (秒)。
              */
             created_at: number;
-            /** @description Pass the page's own `Origin` unchanged instead of rewriting it to `localhost:<port>`. */
+            /**
+             * @description Pass `Host` and the page's own `Origin` unchanged instead of rewriting them to
+             *     `localhost:<port>`.
+             */
             keep_origin: boolean;
             /** Format: int32 */
             port: number;

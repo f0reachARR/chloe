@@ -91,7 +91,8 @@ enum PortCommand {
         /// The server speaks HTTPS (its certificate is not checked).
         #[arg(long)]
         https: bool,
-        /// Pass the page's own Origin unchanged instead of rewriting it to localhost:PORT.
+        /// Pass Host and the page's own Origin as the public host instead of rewriting them
+        /// to localhost:PORT.
         #[arg(long)]
         keep_origin: bool,
     },
