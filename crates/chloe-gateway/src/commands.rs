@@ -593,7 +593,8 @@ fn request_line(record: &Record) -> String {
     )
 }
 
-/// 公開したポート。ポート、VM の中のサーバーとの話し方、URL をタブで区切る。
+/// 公開したポート。ポート、VM の中のサーバーとの話し方、URL、`Origin` を書き換えないなら
+/// `keep-origin` (書き換えるなら `-`) をタブで区切る。
 async fn ws_ports(shared: &Shared, login: &str, name: &str) -> Result<String, String> {
     let (_, ports) = ops::workspace_ports(shared, login, name)
         .await
@@ -602,10 +603,11 @@ async fn ws_ports(shared: &Shared, login: &str, name: &str) -> Result<String, St
         .iter()
         .map(|p| {
             format!(
-                "{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\n",
                 p.port,
                 p.scheme.as_str(),
-                p.url.as_deref().unwrap_or("-")
+                p.url.as_deref().unwrap_or("-"),
+                if p.keep_origin { "keep-origin" } else { "-" }
             )
         })
         .collect())

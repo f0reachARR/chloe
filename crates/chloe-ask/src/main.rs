@@ -8,7 +8,7 @@
 //! chloe-ask question TEXT [--option O]... [--reason R] [--timeout 1h] [--no-wait]
 //! chloe-ask wait ID
 //! chloe-ask cancel ID
-//! chloe-ask port publish PORT [--https]   (VM の中の HTTP(S) のサーバーをブラウザで開けるようにする)
+//! chloe-ask port publish PORT [--https] [--keep-origin]   (VM の中の HTTP(S) のサーバーをブラウザで開けるようにする)
 //! chloe-ask port unpublish PORT
 //! chloe-ask port list
 //! chloe-ask mcp [--wait 55m]      (標準入出力の MCP のサーバー)
@@ -91,6 +91,9 @@ enum PortCommand {
         /// The server speaks HTTPS (its certificate is not checked).
         #[arg(long)]
         https: bool,
+        /// Pass the page's own Origin unchanged instead of rewriting it to localhost:PORT.
+        #[arg(long)]
+        keep_origin: bool,
     },
     /// Stop publishing a port.
     Unpublish { port: u16 },
@@ -181,8 +184,12 @@ async fn run(cli: Cli) -> Result<ExitCode> {
 
 async fn port(client: &Client, command: PortCommand) -> Result<ExitCode> {
     match command {
-        PortCommand::Publish { port, https } => {
-            let published = client.publish(port, https).await?;
+        PortCommand::Publish {
+            port,
+            https,
+            keep_origin,
+        } => {
+            let published = client.publish(port, https, keep_origin).await?;
             match &published.url {
                 // URL だけを標準出力に出し、スクリプトで使えるようにする。
                 Some(url) => println!("{url}"),
@@ -198,10 +205,11 @@ async fn port(client: &Client, command: PortCommand) -> Result<ExitCode> {
         PortCommand::List => {
             for p in client.ports().await? {
                 println!(
-                    "{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}",
                     p.port,
                     p.scheme,
-                    p.url.as_deref().unwrap_or("-")
+                    p.url.as_deref().unwrap_or("-"),
+                    if p.keep_origin { "keep-origin" } else { "-" }
                 );
             }
         }

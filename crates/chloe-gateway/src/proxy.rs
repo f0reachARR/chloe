@@ -180,6 +180,7 @@ async fn handle(shared: Arc<Shared>, base: ProxyBase, name: &str, request: Reque
         &base,
         name,
         (published.scheme, target.port),
+        published.keep_origin,
         peer,
         strip_authorization,
     );
@@ -569,13 +570,15 @@ fn remove_hop_by_hop(headers: &mut HeaderMap) {
 }
 
 /// VM の中のサーバーへ送る要求に書き換える。
-/// `upstream` は VM の中のサーバーとの話し方とポート、`peer` はゲートウェイにつないできた相手の
-/// IP アドレス (手前にリバースプロキシを置けば、そのアドレス)。
+/// `upstream` は VM の中のサーバーとの話し方とポート、`keep_origin` はそのページ自身の `Origin` を
+/// 書き換えずに渡すか、`peer` はゲートウェイにつないできた相手の IP アドレス (手前にリバースプロキシを
+/// 置けば、そのアドレス)。
 fn upstream_request(
     request: Request,
     base: &ProxyBase,
     name: &str,
     upstream: (Scheme, u16),
+    keep_origin: bool,
     peer: Option<IpAddr>,
     strip_authorization: bool,
 ) -> Request {
@@ -604,11 +607,13 @@ fn upstream_request(
     );
     // そのページ自身からの要求 (HMR の WebSocket など) の `Origin` も、VM の中で開いたときと
     // 同じにする (Vite などは `Origin` も確かめる)。ほかのオリジンからの要求は、アプリが CORS や
-    // CSRF を正しく判断できるよう、書き換えずに渡す。
+    // CSRF を正しく判断できるよう、書き換えずに渡す。`keep_origin` で公開したポートでは、
+    // そのページ自身の `Origin` も書き換えない。
     let own_origin = base.origin(name);
-    if headers
-        .get(header::ORIGIN)
-        .is_some_and(|origin| origin.as_bytes() == own_origin.as_bytes())
+    if !keep_origin
+        && headers
+            .get(header::ORIGIN)
+            .is_some_and(|origin| origin.as_bytes() == own_origin.as_bytes())
     {
         let local = format!("{}://{UPSTREAM_HOST}:{port}", scheme.as_str());
         headers.insert(
@@ -925,6 +930,7 @@ mod tests {
             &base(),
             NAME,
             (Scheme::Http, 5173),
+            false,
             Some("203.0.113.7".parse().unwrap()),
             true,
         );
@@ -959,6 +965,7 @@ mod tests {
             &base(),
             NAME,
             (Scheme::Https, 5173),
+            false,
             None,
             false,
         );
@@ -980,6 +987,7 @@ mod tests {
             &base(),
             NAME,
             (Scheme::Http, 5173),
+            false,
             peer,
             false,
         );
@@ -993,10 +1001,29 @@ mod tests {
             &base(),
             NAME,
             (Scheme::Http, 5173),
+            false,
             None,
             false,
         );
         assert_eq!(rewritten.headers()["x-forwarded-for"], "198.51.100.1");
+    }
+
+    #[test]
+    fn keep_origin_passes_the_own_origin_unchanged() {
+        let own = "https://k3x7q2m5vbtd.preview.example.com";
+        let rewritten = upstream_request(
+            request(&[("origin", own)]),
+            &base(),
+            NAME,
+            (Scheme::Http, 5173),
+            true,
+            None,
+            false,
+        );
+        let headers = rewritten.headers();
+        assert_eq!(headers["origin"], own);
+        // `Host` is still rewritten.
+        assert_eq!(headers["host"], "localhost:5173");
     }
 
     #[test]
@@ -1011,6 +1038,7 @@ mod tests {
                 &base(),
                 NAME,
                 (Scheme::Http, 5173),
+                false,
                 None,
                 false,
             );
@@ -1021,6 +1049,7 @@ mod tests {
             &base(),
             NAME,
             (Scheme::Http, 5173),
+            false,
             None,
             false,
         );

@@ -47,6 +47,9 @@ impl Ask {
 pub struct Port {
     pub port: u16,
     pub scheme: String,
+    /// The proxy passes the page's own `Origin` unchanged.
+    #[serde(default)]
+    pub keep_origin: bool,
     /// ブラウザで開く URL。ゲートウェイにプロキシのドメインがなければない。
     #[serde(default)]
     pub url: Option<String>,
@@ -92,10 +95,11 @@ impl Client {
         self.call("DELETE", &format!("/v1/asks/{id}"), None).await
     }
 
-    /// ポートを公開する。公開してあれば、話し方 (`https`) を変える。
-    pub async fn publish(&self, port: u16, https: bool) -> Result<Port> {
+    /// ポートを公開する。公開してあれば、話し方 (`https`) と `keep_origin` を変える。
+    pub async fn publish(&self, port: u16, https: bool, keep_origin: bool) -> Result<Port> {
         let scheme = if https { "https" } else { "http" };
-        let body = serde_json::json!({ "port": port, "scheme": scheme });
+        let body =
+            serde_json::json!({ "port": port, "scheme": scheme, "keep_origin": keep_origin });
         self.call("POST", "/v1/ports", Some(&body)).await
     }
 

@@ -74,6 +74,10 @@ struct PortParams {
     /// The server speaks HTTPS instead of HTTP (its certificate is not checked).
     #[serde(default)]
     https: bool,
+    /// Pass the page's own Origin unchanged instead of rewriting it to localhost:PORT.
+    /// Use it only when the app needs to see its public origin.
+    #[serde(default)]
+    keep_origin: bool,
 }
 
 #[derive(Clone)]
@@ -137,10 +141,14 @@ impl Server {
     }
 
     #[tool(
-        description = "Publish an HTTP(S) server running in this VM, so that workspace members can open it in their browser after logging in to chloe. Returns the URL; tell it to the person. The server may listen on localhost. Publishing again changes HTTP/HTTPS."
+        description = "Publish an HTTP(S) server running in this VM, so that workspace members can open it in their browser after logging in to chloe. Returns the URL; tell it to the person. The server may listen on localhost. Publishing again changes HTTP/HTTPS and keep_origin."
     )]
     async fn publish_port(&self, Parameters(params): Parameters<PortParams>) -> CallToolResult {
-        match self.client.publish(params.port, params.https).await {
+        match self
+            .client
+            .publish(params.port, params.https, params.keep_origin)
+            .await
+        {
             Ok(port) => match port.url {
                 Some(url) => CallToolResult::success(vec![ContentBlock::text(format!(
                     "published port {}: {url}",

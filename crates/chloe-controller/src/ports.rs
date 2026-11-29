@@ -50,6 +50,8 @@ pub struct PublishedPort {
     pub workspace_id: i64,
     pub port: u16,
     pub scheme: Scheme,
+    /// Pass the page's own `Origin` unchanged instead of rewriting it to `localhost:<port>`.
+    pub keep_origin: bool,
     /// プロキシのホスト名に使うランダムな名前。
     #[serde(skip)]
     pub name: String,
@@ -66,6 +68,10 @@ pub struct NewPort {
     pub port: u16,
     #[serde(default)]
     pub scheme: Scheme,
+    /// Pass the page's own `Origin` unchanged (by default the proxy rewrites it to
+    /// `<scheme>://localhost:<port>`).
+    #[serde(default)]
+    pub keep_origin: bool,
 }
 
 /// プロキシのホストの名前の長さ。英小文字と 2 から 7 の数字 (base32) で、60 ビットになる。
@@ -171,13 +177,14 @@ impl Ports {
             workspace_id: row.try_get("workspace_id")?,
             port,
             scheme: Scheme::parse(&row.try_get::<String, _>("scheme")?)?,
+            keep_origin: row.try_get("keep_origin")?,
             url: self.base.as_ref().map(|b| format!("{}/", b.origin(&name))),
             name,
             created_at: row.try_get("created_at")?,
         })
     }
 
-    /// ポートを公開する。公開してあれば、話し方だけを変える (ホストの名前は変えない)。
+    /// ポートを公開する。公開してあれば、話し方と `keep_origin` だけを変える (ホストの名前は変えない)。
     pub async fn publish(
         &self,
         workspace: &Workspace,
@@ -196,14 +203,16 @@ impl Ports {
         let mut attempts = 0;
         let row = loop {
             let result = sqlx::query(
-                "INSERT INTO published_ports (workspace_id, port, scheme, name, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (workspace_id, port) DO UPDATE SET scheme = excluded.scheme
-                 RETURNING workspace_id, port, scheme, name, created_at",
+                "INSERT INTO published_ports (workspace_id, port, scheme, keep_origin, name, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT (workspace_id, port) DO UPDATE
+                     SET scheme = excluded.scheme, keep_origin = excluded.keep_origin
+                 RETURNING workspace_id, port, scheme, keep_origin, name, created_at",
             )
             .bind(workspace.id)
             .bind(i64::from(new.port))
             .bind(new.scheme.as_str())
+            .bind(new.keep_origin)
             .bind(random_name())
             .bind(now())
             .fetch_one(self.store.pool())
@@ -216,13 +225,13 @@ impl Ports {
                 Err(e) => return Err(e.into()),
             }
         };
-        info!(target: "audit", workspace = %workspace.display_name(), port = new.port, scheme = new.scheme.as_str(), "port published");
+        info!(target: "audit", workspace = %workspace.display_name(), port = new.port, scheme = new.scheme.as_str(), keep_origin = new.keep_origin, "port published");
         self.port(&row)
     }
 
     /// 公開したポートの一覧 (ポートの順)。
     pub async fn list(&self, workspace_id: i64) -> Result<Vec<PublishedPort>, Error> {
-        let rows = sqlx::query("SELECT workspace_id, port, scheme, name, created_at FROM published_ports WHERE workspace_id = ?1 ORDER BY port")
+        let rows = sqlx::query("SELECT workspace_id, port, scheme, keep_origin, name, created_at FROM published_ports WHERE workspace_id = ?1 ORDER BY port")
         .bind(workspace_id)
         .fetch_all(self.store.pool())
         .await?;
@@ -231,7 +240,7 @@ impl Ports {
 
     /// プロキシのホストの名前で、公開したポートを探す。
     pub async fn find(&self, name: &str) -> Result<Option<PublishedPort>, Error> {
-        let row = sqlx::query("SELECT workspace_id, port, scheme, name, created_at FROM published_ports WHERE name = ?1")
+        let row = sqlx::query("SELECT workspace_id, port, scheme, keep_origin, name, created_at FROM published_ports WHERE name = ?1")
         .bind(name)
         .fetch_optional(self.store.pool())
         .await?;
@@ -354,6 +363,7 @@ mod tests {
                 NewPort {
                     port: 5173,
                     scheme: Scheme::Http,
+                    keep_origin: false,
                 },
             )
             .await
@@ -363,21 +373,24 @@ mod tests {
             p.url.as_deref(),
             Some(format!("https://{}.preview.example.com/", p.name).as_str())
         );
-        // 公開し直すと、話し方だけが変わる (ホストの名前は変わらない)。
+        assert!(!p.keep_origin);
+        // 公開し直すと、話し方と keep_origin だけが変わる (ホストの名前は変わらない)。
         let again = ports
             .publish(
                 &ws,
                 NewPort {
                     port: 5173,
                     scheme: Scheme::Https,
+                    keep_origin: true,
                 },
             )
             .await
             .unwrap();
         assert_eq!(
-            (again.name.as_str(), again.scheme),
-            (p.name.as_str(), Scheme::Https)
+            (again.name.as_str(), again.scheme, again.keep_origin),
+            (p.name.as_str(), Scheme::Https, true)
         );
+        assert!(ports.find(&p.name).await.unwrap().unwrap().keep_origin);
         assert_eq!(
             ports
                 .find(&p.name)
@@ -392,6 +405,7 @@ mod tests {
                 NewPort {
                     port: 3000,
                     scheme: Scheme::Http,
+                    keep_origin: false,
                 },
             )
             .await
@@ -410,7 +424,8 @@ mod tests {
                     &ws,
                     NewPort {
                         port: 0,
-                        scheme: Scheme::Http
+                        scheme: Scheme::Http,
+                        keep_origin: false,
                     }
                 )
                 .await
@@ -426,6 +441,7 @@ mod tests {
                 NewPort {
                     port: 5173,
                     scheme: Scheme::Http,
+                    keep_origin: false,
                 },
             )
             .await
@@ -440,6 +456,7 @@ mod tests {
                     NewPort {
                         port: 10000 + port,
                         scheme: Scheme::Http,
+                        keep_origin: false,
                     },
                 )
                 .await
@@ -451,7 +468,8 @@ mod tests {
                     &ws,
                     NewPort {
                         port: 9999,
-                        scheme: Scheme::Http
+                        scheme: Scheme::Http,
+                        keep_origin: false,
                     }
                 )
                 .await
@@ -464,6 +482,7 @@ mod tests {
                 NewPort {
                     port: 3000,
                     scheme: Scheme::Https,
+                    keep_origin: false,
                 },
             )
             .await

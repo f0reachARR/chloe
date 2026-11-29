@@ -230,7 +230,7 @@ impl<C> EgressService<C> {
     /// POST   /v1/asks          依頼を出す (本文は依頼の JSON)
     /// GET    /v1/asks/{id}     依頼の状態を見る
     /// DELETE /v1/asks/{id}     依頼を取り下げる
-    /// POST   /v1/ports         ポートを公開する ({"port": 5173, "scheme": "http" | "https"})
+    /// POST   /v1/ports         ポートを公開する ({"port": 5173, "scheme": "http" | "https", "keep_origin": bool})
     /// GET    /v1/ports         公開したポートの一覧
     /// DELETE /v1/ports/{port}  公開を取り消す
     /// ```
