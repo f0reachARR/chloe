@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/f0reachARR/chloe/compare/v0.3.0...v0.4.0) (2026-11-29)
+
+
+### Features
+
+* **gateway:** keep Host as the public host for --keep-origin ports ([#18](https://github.com/f0reachARR/chloe/issues/18)) ([531d9c1](https://github.com/f0reachARR/chloe/commit/531d9c1fb26a38dda4df8c7a469ad08e19df4e6c))
+
 ## [0.3.0](https://github.com/f0reachARR/chloe/compare/v0.2.0...v0.3.0) (2026-11-29)
 
 
