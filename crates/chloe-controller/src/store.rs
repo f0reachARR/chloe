@@ -1302,7 +1302,14 @@ pub(crate) mod tests {
             async move {
                 let scheme = Scheme::Http;
                 ports
-                    .publish(&ws, NewPort { port, scheme })
+                    .publish(
+                        &ws,
+                        NewPort {
+                            port,
+                            scheme,
+                            keep_origin: false,
+                        },
+                    )
                     .await
                     .unwrap()
                     .name

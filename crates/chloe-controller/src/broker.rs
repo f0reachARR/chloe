@@ -25,7 +25,7 @@
 //! ポートだけである。
 //!
 //! ```json
-//! {"port": {"publish": {"port": 5173, "scheme": "http"}}}
+//! {"port": {"publish": {"port": 5173, "scheme": "http", "keep_origin": false}}}
 //! {"port": {"port": 5173, "scheme": "http", "url": "https://5173-ws-12.preview.example.com/", ...}}
 //!
 //! {"port": "list"}

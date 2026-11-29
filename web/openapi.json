@@ -2789,6 +2789,7 @@
         "required": [
           "port",
           "scheme",
+          "keep_origin",
           "created_at"
         ],
         "properties": {
@@ -2796,6 +2797,10 @@
             "type": "integer",
             "format": "int64",
             "description": "UNIX 時刻 (秒)。"
+          },
+          "keep_origin": {
+            "type": "boolean",
+            "description": "Pass the page's own `Origin` unchanged instead of rewriting it to `localhost:<port>`."
           },
           "port": {
             "type": "integer",

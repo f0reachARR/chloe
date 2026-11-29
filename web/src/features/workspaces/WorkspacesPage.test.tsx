@@ -35,12 +35,14 @@ describe('WorkspacesPage', () => {
       {
         port: 5173,
         scheme: 'http' as const,
+        keep_origin: false,
         url: 'https://k3x7q2m5vbtd.preview.example.com/',
         created_at: 0,
       },
       {
         port: 8443,
         scheme: 'https' as const,
+        keep_origin: false,
         url: 'https://p4rz6wq2hnma.preview.example.com/',
         created_at: 0,
       },
