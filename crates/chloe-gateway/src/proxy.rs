@@ -570,8 +570,8 @@ fn remove_hop_by_hop(headers: &mut HeaderMap) {
 }
 
 /// VM の中のサーバーへ送る要求に書き換える。
-/// `upstream` は VM の中のサーバーとの話し方とポート、`keep_origin` はそのページ自身の `Origin` を
-/// 書き換えずに渡すか、`peer` はゲートウェイにつないできた相手の IP アドレス (手前にリバースプロキシを
+/// `upstream` は VM の中のサーバーとの話し方とポート、`keep_origin` は `Host` とそのページ自身の
+/// `Origin` を公開のホストのまま渡すか、`peer` はゲートウェイにつないできた相手の IP アドレス (手前にリバースプロキシを
 /// 置けば、そのアドレス)。
 fn upstream_request(
     request: Request,
@@ -600,15 +600,22 @@ fn upstream_request(
         headers.insert(header::UPGRADE, upgrade);
     }
     // 開発用のサーバーは知らない `Host` を断るので、VM の中で開いたときと同じにする。
+    // `keep_origin` で公開したポートでは、ブラウザが送るのと同じ公開のホストにする
+    // (HTTP/2 では `Host` がないことがあるので、届いたものではなく組み立てたものを使う)。
     let public_host = base.host(name);
+    let host = if keep_origin {
+        base.authority(name)
+    } else {
+        format!("{UPSTREAM_HOST}:{port}")
+    };
     headers.insert(
         header::HOST,
-        HeaderValue::from_str(&format!("{UPSTREAM_HOST}:{port}")).expect("a valid host"),
+        HeaderValue::from_str(&host).expect("a valid host"),
     );
     // そのページ自身からの要求 (HMR の WebSocket など) の `Origin` も、VM の中で開いたときと
     // 同じにする (Vite などは `Origin` も確かめる)。ほかのオリジンからの要求は、アプリが CORS や
     // CSRF を正しく判断できるよう、書き換えずに渡す。`keep_origin` で公開したポートでは、
-    // そのページ自身の `Origin` も書き換えない。
+    // `Host` と揃え、そのページ自身の `Origin` も書き換えない。
     let own_origin = base.origin(name);
     if !keep_origin
         && headers
@@ -1009,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn keep_origin_passes_the_own_origin_unchanged() {
+    fn keep_origin_passes_host_and_the_own_origin_unchanged() {
         let own = "https://k3x7q2m5vbtd.preview.example.com";
         let rewritten = upstream_request(
             request(&[("origin", own)]),
@@ -1022,8 +1029,12 @@ mod tests {
         );
         let headers = rewritten.headers();
         assert_eq!(headers["origin"], own);
-        // `Host` is still rewritten.
-        assert_eq!(headers["host"], "localhost:5173");
+        // `Host` also stays the public host, consistent with `Origin`.
+        assert_eq!(headers["host"], "k3x7q2m5vbtd.preview.example.com");
+        assert_eq!(
+            headers["x-forwarded-host"],
+            "k3x7q2m5vbtd.preview.example.com"
+        );
     }
 
     #[test]

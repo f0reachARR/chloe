@@ -74,8 +74,9 @@ struct PortParams {
     /// The server speaks HTTPS instead of HTTP (its certificate is not checked).
     #[serde(default)]
     https: bool,
-    /// Pass the page's own Origin unchanged instead of rewriting it to localhost:PORT.
-    /// Use it only when the app needs to see its public origin.
+    /// Pass Host and the page's own Origin as the public host instead of rewriting them to
+    /// localhost:PORT. Use it only when the app needs to see its public host; dev servers that
+    /// check Host (like Vite) must then allow it.
     #[serde(default)]
     keep_origin: bool,
 }
