@@ -33,6 +33,12 @@ export interface InjectValues {
   format: Schemas['InjectFormat'];
   // 空ならユーザー名を差し替えない。
   usernameField: string;
+  // 探すプレースホルダーの欄。空なら `field` と同じ。
+  placeholderField: string;
+  // 差し替えるパスのグロブ。空ならすべてのパス。
+  paths: string[];
+  // 差し替えるクエリの条件。`key=value` の形。
+  query: string[];
 }
 
 export interface SignValues {
@@ -73,7 +79,17 @@ export function newInject(field = VALUE): InjectValues {
     header: 'authorization',
     format: 'replace',
     usernameField: '',
+    placeholderField: '',
+    paths: [],
+    query: [],
   };
+}
+
+// クエリの条件の `key=value` を分ける。`=` がなければ null。
+export function splitQueryCondition(condition: string): [string, string] | null {
+  const at = condition.indexOf('=');
+  if (at <= 0) return null;
+  return [condition.slice(0, at).trim(), condition.slice(at + 1).trim()];
 }
 
 export function newSign(): SignValues {
@@ -106,6 +122,9 @@ export function fromSpec(name: string, spec: SecretSpec): SecretValues {
       header: rule.header,
       format: rule.format ?? 'replace',
       usernameField: rule.username_field ?? '',
+      placeholderField: rule.placeholder_field ?? '',
+      paths: rule.paths ?? [],
+      query: Object.entries(rule.query ?? {}).map(([key, value]) => `${key}=${value}`),
     })),
     sign: (spec.sign ?? []).map((rule) => ({
       key: newKey(),
@@ -154,6 +173,17 @@ export function toSecretInput(values: SecretValues): SecretInput {
     format: rule.format,
     ...(rule.format === 'basic-password' &&
       rule.usernameField !== '' && { username_field: rule.usernameField }),
+    ...(rule.placeholderField !== '' &&
+      rule.placeholderField !== rule.field && { placeholder_field: rule.placeholderField }),
+    ...(rule.paths.length > 0 && { paths: rule.paths }),
+    ...(rule.query.length > 0 && {
+      query: Object.fromEntries(
+        rule.query.flatMap((condition) => {
+          const pair = splitQueryCondition(condition);
+          return pair ? [pair] : [];
+        }),
+      ),
+    }),
   }));
   input.sign = values.sign.map((rule) => ({ scheme: rule.scheme, hosts: rule.hosts }));
   input.files = values.files.map((file) => ({
