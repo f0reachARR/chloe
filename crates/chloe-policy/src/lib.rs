@@ -7,7 +7,9 @@
 //! - 中継のみの規則の宛先は、SNI を見て復号せずに中継する ([`Policy::tls_decision`])。
 //! - SNI のない TLS、SNI と Host が食い違う要求は遮断する。
 //! - プレースホルダーは、規則に登録した宛先と場所に限って本物に差し替える。
-//!   それ以外の宛先でプレースホルダーを見つけたら遮断する。
+//!   それ以外の宛先でプレースホルダーを見つけたら遮断する。差し替えの規則にはパスとクエリの
+//!   条件も書け、条件に合わない要求ではプレースホルダーのまま送る (遮断はしない)。
+//!   同じヘッダーの同じプレースホルダーは、最初に一致した規則で差し替える。
 //! - 署名の規則 ([`SignRuleConfig`]) では、プレースホルダーの鍵で作った署名を本物の鍵で作り直す。
 //!
 //! 方針は本物の値を持たない。[`Policy::evaluate`] はどのヘッダーをどの規則で書き換えるか
@@ -18,6 +20,8 @@ mod path;
 mod sigv4;
 
 pub use path::{Action, PathRuleConfig};
+
+use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -119,6 +123,39 @@ pub struct InjectRuleConfig {
     /// `basic-password` で、Basic 認証のユーザー名も差し替えるときのプレースホルダーと名前。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<Credential>,
+    /// 差し替えるパスのグロブ ([`PathRuleConfig::paths`] と同じ書き方)。空ならすべてのパス。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// 差し替えるクエリの条件。キーごとの値のグロブ (`*` は任意の文字列)。すべてを満たすときだけ
+    /// 差し替える。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub query: BTreeMap<String, String>,
+}
+
+impl InjectRuleConfig {
+    /// パスかクエリの条件があるか。
+    pub fn has_conditions(&self) -> bool {
+        !self.paths.is_empty() || !self.query.is_empty()
+    }
+}
+
+/// 差し替えの規則のパスとクエリの条件。これを知らないプロキシは条件を読み飛ばして宛先の
+/// どこにでも差し替えてしまうので、条件のある方針は [`PolicyConfig::requires`] でこれを求める。
+pub const FEATURE_INJECT_CONDITIONS: &str = "inject-conditions";
+
+/// このプロキシが解釈できる方針の機能。
+pub const FEATURES: &[&str] = &[FEATURE_INJECT_CONDITIONS];
+
+impl PolicyConfig {
+    /// 方針を正しく当てるのにプロキシが解釈できなければならない機能。動いているプロキシへ
+    /// 方針を送るときに添え、知らない機能を求められたプロキシは更新を断る。
+    pub fn requires(&self) -> Vec<&'static str> {
+        let mut features = vec![];
+        if self.inject.iter().any(InjectRuleConfig::has_conditions) {
+            features.push(FEATURE_INJECT_CONDITIONS);
+        }
+        features
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -207,6 +244,9 @@ struct InjectRule {
     format: InjectFormat,
     secret: String,
     username: Option<Credential>,
+    /// 小文字にした階層の列のグロブ。空ならすべてのパス。
+    paths: Vec<Vec<String>>,
+    query: Vec<(String, String)>,
 }
 
 /// 書き換えの予定。
@@ -325,6 +365,12 @@ impl Policy {
                 format: rule.format,
                 secret: rule.secret_env.clone(),
                 username: rule.username.clone(),
+                paths: rule.paths.iter().map(|p| path::pattern(p)).collect(),
+                query: rule
+                    .query
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
             })
             .collect();
         let mut bindings: Vec<Binding> = Vec::new();
@@ -558,27 +604,52 @@ impl Policy {
             }
         }
 
+        // 戻せないクエリには、クエリの条件のある規則が一致しない。
+        let query = path::query_pairs(request.path_and_query);
         let mut plan = Plan::default();
+        // 同じヘッダーの同じプレースホルダーは、最初に一致した規則だけで差し替える
+        // (クエリなどで差し込む値を選ぶとき、上の規則を優先する)。
+        let mut claimed: Vec<(usize, &str)> = Vec::new();
         for (rule_index, rule) in self.rules.iter().enumerate() {
-            if !host_matches(&host, &rule.hosts) {
+            if !host_matches(&host, &rule.hosts)
+                || !path::matches_any(&rule.paths, &path)
+                || !(rule.query.is_empty()
+                    || query
+                        .as_deref()
+                        .is_some_and(|pairs| path::query_matches(&rule.query, pairs)))
+            {
                 continue;
             }
             for (index, (name, value)) in request.headers.iter().enumerate() {
                 if *name != rule.header {
                     continue;
                 }
-                if let Some((username, password)) = rule.matches(value) {
-                    plan.substitutions.push(Substitution {
-                        header: index,
-                        rule: rule_index,
-                        secret: password.then(|| rule.secret.clone()),
-                        username: rule
-                            .username
-                            .as_ref()
-                            .filter(|_| username)
-                            .map(|u| u.secret_env.clone()),
-                    });
+                let Some((username, password)) = rule.matches(value) else {
+                    continue;
+                };
+                let free = |placeholder: &str| !claimed.contains(&(index, placeholder));
+                let password = password && free(&rule.placeholder);
+                let username_ph = rule.username.as_ref().map(|u| u.placeholder.as_str());
+                let username = username && username_ph.is_some_and(free);
+                if !password && !username {
+                    continue;
                 }
+                if password {
+                    claimed.push((index, &rule.placeholder));
+                }
+                if let Some(ph) = username_ph.filter(|_| username) {
+                    claimed.push((index, ph));
+                }
+                plan.substitutions.push(Substitution {
+                    header: index,
+                    rule: rule_index,
+                    secret: password.then(|| rule.secret.clone()),
+                    username: rule
+                        .username
+                        .as_ref()
+                        .filter(|_| username)
+                        .map(|u| u.secret_env.clone()),
+                });
             }
         }
         for (rule_index, rule) in self.sign.iter().enumerate() {
@@ -1095,6 +1166,126 @@ mod tests {
             .header("authorization", &format!("token {GH_PH}"))
             .eval(&p);
         assert_eq!(reason(leaked), BlockReason::PlaceholderToUnboundHost);
+    }
+
+    #[test]
+    fn inject_conditions_on_path_and_query() {
+        let config: PolicyConfig = serde_json::from_value(serde_json::json!({
+            "rules": [{ "hosts": ["api.example.com", "example.org"], "action": "allow" }],
+            "inject": [{
+                "name": "scoped",
+                "placeholder": PH,
+                "hosts": ["api.example.com"],
+                "header": "authorization",
+                "secret_env": "S",
+                "paths": ["/v1/Repos/acme/**"],
+                "query": { "scope": "read*" }
+            }]
+        }))
+        .unwrap();
+        assert_eq!(config.requires(), [FEATURE_INJECT_CONDITIONS]);
+        let p = Policy::new(config);
+        let eval = |host: &'static str, path: &'static str| {
+            let mut req = Req::https(host).header("authorization", &format!("Bearer {PH}"));
+            req.path = path;
+            let decision = req.eval(&p);
+            (decision, req.header_value("authorization"))
+        };
+        let injected = (
+            Decision::Allowed {
+                injected: vec!["scoped".into()],
+            },
+            "Bearer real-s".to_string(),
+        );
+        let untouched = (
+            Decision::Allowed { injected: vec![] },
+            format!("Bearer {PH}"),
+        );
+        assert_eq!(
+            eval("api.example.com", "/v1/repos/acme/x?scope=read"),
+            injected
+        );
+        assert_eq!(
+            eval("api.example.com", "/v1/repos/%61cme/x?a=1&scope=read%3Aall"),
+            injected
+        );
+        // 条件に合わなければ、差し替えずにプレースホルダーのまま送る。
+        for path in [
+            "/v1/repos/other/x?scope=read",
+            "/v1/repos/acme/../other/x?scope=read",
+            "/v1/repos/acme/x",
+            "/v1/repos/acme/x?scope=write",
+            "/v1/repos/acme/x?scope=read&scope=write",
+            "/v1/repos/acme/x?scope=read&x=%zz",
+        ] {
+            assert_eq!(eval("api.example.com", path), untouched, "{path}");
+        }
+        // 規則の宛先でなければ、今まで通り遮断する。
+        let (leaked, _) = eval("example.org", "/v1/repos/acme/x?scope=read");
+        assert_eq!(reason(leaked), BlockReason::PlaceholderToUnboundHost);
+    }
+
+    #[test]
+    fn first_matching_rule_picks_the_value() {
+        let rule = |name: &str, secret: &str, query: serde_json::Value| {
+            serde_json::json!({
+                "name": name, "placeholder": PH, "hosts": ["api.example.com"],
+                "header": "authorization", "secret_env": secret, "query": query
+            })
+        };
+        let config: PolicyConfig = serde_json::from_value(serde_json::json!({
+            "rules": [{ "hosts": ["api.example.com"], "action": "allow" }],
+            "inject": [
+                rule("acme", "ACME", serde_json::json!({ "account": "acme" })),
+                rule("other", "OTHER", serde_json::json!({ "account": "*" })),
+                rule("default", "DEFAULT", serde_json::json!({}))
+            ]
+        }))
+        .unwrap();
+        let p = Policy::new(config);
+        let eval = |path: &'static str| {
+            let mut req =
+                Req::https("api.example.com").header("authorization", &format!("Bearer {PH}"));
+            req.path = path;
+            let decision = req.eval(&p);
+            (decision, req.header_value("authorization"))
+        };
+        let picked = |name: &str, value: &str| {
+            (
+                Decision::Allowed {
+                    injected: vec![name.into()],
+                },
+                format!("Bearer {value}"),
+            )
+        };
+        assert_eq!(eval("/?account=acme"), picked("acme", "real-acme"));
+        assert_eq!(eval("/?account=foo"), picked("other", "real-other"));
+        assert_eq!(eval("/"), picked("default", "real-default"));
+        let headers = vec![(
+            "authorization".to_string(),
+            format!("Bearer {PH}").into_bytes(),
+        )];
+        let (_, plan) = p.evaluate(&Request {
+            host: "api.example.com",
+            sni: Some("api.example.com"),
+            tls: true,
+            method: "GET",
+            path_and_query: "/?account=acme",
+            headers: &headers,
+            body: None,
+        });
+        assert_eq!(p.secrets_needed(&plan), ["ACME"]);
+    }
+
+    #[test]
+    fn conditions_are_omitted_from_json_when_empty() {
+        let config: PolicyConfig = serde_json::from_value(serde_json::json!({
+            "inject": [{ "name": "a", "placeholder": PH, "hosts": ["x.example"], "header": "h", "secret_env": "S" }]
+        }))
+        .unwrap();
+        assert!(config.requires().is_empty());
+        let json = serde_json::to_value(&config.inject[0]).unwrap();
+        assert!(json.get("paths").is_none() && json.get("query").is_none());
     }
 
     #[test]
