@@ -199,7 +199,7 @@ In a running workspace, shells opened after that get the new placeholder (the en
 
 - **Name**: Starts with a lowercase letter and uses lowercase letters, digits, and `_` (no consecutive `_`, and no trailing `_`).
 - **placeholder**: Must contain exactly one `{id}`. The other allowed characters are alphanumerics and `-_.~+/=:`. If omitted, it is just `{id}`. Some tools check the format locally, so it helps to match the real value's prefix.
-- **inject**: On requests to `hosts`, replaces the placeholder in `header` with the real value. `hosts` can match subdomains with the `*.example.com` form. With `format = "basic-password"`, the Basic auth username can also be made a field and injected (see [Inject the username too](#inject-the-username-too)).
+- **inject**: On requests to `hosts`, replaces the placeholder in `header` with the real value. `hosts` can match subdomains with the `*.example.com` form. With `format = "basic-password"`, the Basic auth username can also be made a field and injected (see [Inject the username too](#inject-the-username-too)). `paths` and `query` limit injection to some paths or queries (see [Inject only on some paths or queries](#inject-only-on-some-paths-or-queries)).
 - The rule's destinations are automatically allowed in workspaces that use the secret. However, a destination that overlaps one already listed in the gateway's or organization's rules is governed by those rules.
 - If a placeholder is sent to a destination other than the rule's destinations, the proxy blocks the request. Besides headers and the URL, it also checks the body, up to 1 MiB.
 
@@ -311,6 +311,57 @@ Inside the VM, the username also holds a placeholder (`curl --user "$REPO_USER:$
 The proxy replaces whichever of the Basic auth username and password is a placeholder with the real value.
 A username placeholder sent to a destination other than the rule's destinations is blocked too.
 Basic auth separates the username and password with `:`, so the username field's `placeholder` cannot contain `:`.
+
+### Inject only on some paths or queries
+
+`paths` and `query` limit where a rule injects on its destinations.
+`paths` uses the same globs as [path rules](configuration.md#policy) (`*` matches one segment, `**` any number of segments; the path is normalized and compared case-insensitively).
+`query` lists keys and values the query must have; every condition must hold, and `*` in a value matches anything.
+Keys and values are compared after percent-decoding, case-sensitively.
+If a key appears more than once, every occurrence must match (servers differ in which one they use).
+
+```toml
+[[inject]]
+hosts = ["api.example.com"]
+header = "authorization"
+paths = ["/v1/repos/acme/**"]
+query = { scope = "read*" }
+```
+
+A request that does not meet the conditions is still sent, with the placeholder unchanged (the destination then rejects it as unauthenticated).
+The conditions limit only where the real value goes, not which paths can be reached: the rule's destinations are still allowed as a whole.
+To block other paths, write [path rules](configuration.md#policy).
+A placeholder sent to a destination other than the rule's destinations is blocked, as before.
+
+Rules are evaluated from the top, and for the same placeholder in the same header, the first rule that matches is used.
+With `placeholder_field`, a rule looks for the placeholder of another field and injects the value of `field`, so conditions can choose which value to send for one placeholder.
+In the following example, the VM only sees the placeholder of `value` in `API_KEY`; requests with `account=acme` get the value of `acme`, and other requests get the value of `value`.
+
+```toml
+[fields.value]
+env = ["API_KEY"]
+value = "..."
+
+[fields.acme]                 # no env: it only holds a value
+value = "..."
+
+[[inject]]
+field = "acme"
+placeholder_field = "value"
+hosts = ["api.example.com"]
+header = "authorization"
+query = { account = "acme" }
+
+[[inject]]                    # the default, after the rules with conditions
+hosts = ["api.example.com"]
+header = "authorization"
+```
+
+The query is written by the agent in the VM, so this chooses a value; it does not keep the values apart.
+The agent can pick any value the rules send to that destination.
+
+A workspace that was running before an upgrade keeps its old proxy until it restarts, and the old proxy cannot apply these conditions.
+Rather than inject everywhere, it refuses updates whose rules use them and keeps its current rules, so in that workspace secret changes take effect only after `chloe ws stop` and a restart.
 
 ### Where credentials live
 
