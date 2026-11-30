@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/f0reachARR/chloe/compare/v0.4.0...v0.5.0) (2026-11-30)
+
+
+### Features
+
+* **policy:** add path and query conditions to secret inject rules ([#20](https://github.com/f0reachARR/chloe/issues/20)) ([b722596](https://github.com/f0reachARR/chloe/commit/b72259696a3159c8cfb0776b244584741cf0158b))
+
 ## [0.4.0](https://github.com/f0reachARR/chloe/compare/v0.3.0...v0.4.0) (2026-11-29)
 
 
