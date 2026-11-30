@@ -115,26 +115,70 @@ fn field_row(name: &str, env: &[String], placeholder: &str, value: &str) -> Form
 }
 
 const INJECT_ROW: RowKind = RowKind {
-    make: || inject_row("", &[], "", "replace", ""),
-    summary: |row| format!("{} → {}", row.text("hosts"), row.text("header")),
+    make: || inject_row(&json!({})),
+    summary: |row| {
+        let mut summary = format!("{} → {}", row.text("hosts"), row.text("header"));
+        let conditions = [row.text("paths"), row.text("query")]
+            .into_iter()
+            .filter(|c| !c.is_empty())
+            .collect::<Vec<_>>();
+        if !conditions.is_empty() {
+            summary.push_str(&format!(" ({})", conditions.join("; ")));
+        }
+        summary
+    },
 };
 
-fn inject_row(field: &str, hosts: &[String], header: &str, format: &str, username: &str) -> Form {
+/// 差し替えの規則の欄。`rule` は定義の JSON の一つの規則 (空のオブジェクトなら空の欄)。
+fn inject_row(rule: &Value) -> Form {
+    let text = |key: &str| rule.get(key).and_then(Value::as_str).unwrap_or("");
+    let format = match text("format") {
+        "" => "replace",
+        f => f,
+    };
+    let query = rule
+        .get("query")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or("")))
+        .collect::<Vec<_>>()
+        .join(", ");
     Form::new(
         "Inject rule",
         vec![
-            Field::text("hosts", "Hosts", &hosts.join(", "))
+            Field::text("hosts", "Hosts", &strings(&rule["hosts"]).join(", "))
                 .help("Destinations, separated by commas. *.example.com matches subdomains."),
-            Field::text("header", "Header", header).help("e.g. authorization or x-api-key"),
+            Field::text("header", "Header", text("header"))
+                .help("e.g. authorization or x-api-key"),
             Field::choice("format", "Format", &["replace", "basic-password"], format)
                 .help("basic-password replaces the password of Basic authentication."),
-            Field::text("field", "Field", field)
-                .help("With several fields, the field to put in. Empty means value."),
-            Field::text("username_field", "Username field", username).help(
+            Field::text("field", "Field", text("field"))
+                .help("With several fields, the field whose value is put in. Empty means value."),
+            Field::text("username_field", "Username field", text("username_field")).help(
                 "With basic-password, the field to put in as the user name. Empty keeps the user name sent.",
+            ),
+            Field::text("placeholder_field", "Placeholder field", text("placeholder_field")).help(
+                "The field whose placeholder is looked for. Empty means Field. Use it to put in another field's value for the same placeholder under conditions.",
+            ),
+            Field::text("paths", "Paths", &strings(&rule["paths"]).join(", ")).help(
+                "Only inject on these paths, separated by commas (/v1/**, /repos/*/x). Empty means every path.",
+            ),
+            Field::text("query", "Query", &query).help(
+                "Only inject when the query has these values: key=value, separated by commas. * matches anything.",
             ),
         ],
     )
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 const SIGN_ROW: RowKind = RowKind {
@@ -200,15 +244,6 @@ fn unescape_lines(text: &str) -> String {
 
 /// 定義か雛形の JSON で欄を埋める。値は埋めない。
 fn fill(form: &mut Form, json: &Value) {
-    let strings = |v: &Value| -> Vec<String> {
-        v.as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|s| s.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     // 欄が value だけなら、欄が一つの書き方にする。
     let fields = json.get("fields").and_then(Value::as_object);
@@ -245,19 +280,7 @@ fn fill(form: &mut Form, json: &Value) {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|r| {
-            let format = match text(r, "format").as_str() {
-                "" => "replace".to_string(),
-                f => f.to_string(),
-            };
-            inject_row(
-                &text(r, "field"),
-                &strings(&r["hosts"]),
-                &text(r, "header"),
-                &format,
-                &text(r, "username_field"),
-            )
-        })
+        .map(inject_row)
         .collect();
     set_rows(form, "inject", inject);
     let sign = json["sign"]
@@ -340,23 +363,36 @@ pub fn to_input(form: &Form) -> Result<SecretInput, String> {
         }
         json.insert("fields".into(), Value::Object(fields));
     }
-    let inject: Vec<Value> = form
-        .rows("inject")
-        .iter()
-        .map(|row| {
-            let mut rule = Map::new();
-            if let Some(field) = optional(row.text("field")) {
-                rule.insert("field".into(), json!(field));
+    let mut inject: Vec<Value> = vec![];
+    for row in form.rows("inject") {
+        let mut rule = Map::new();
+        if let Some(field) = optional(row.text("field")) {
+            rule.insert("field".into(), json!(field));
+        }
+        rule.insert("hosts".into(), json!(row.list("hosts")));
+        rule.insert("header".into(), json!(row.text("header")));
+        rule.insert("format".into(), json!(row.choice("format")));
+        for key in ["username_field", "placeholder_field"] {
+            if let Some(value) = optional(row.text(key)) {
+                rule.insert(key.into(), json!(value));
             }
-            rule.insert("hosts".into(), json!(row.list("hosts")));
-            rule.insert("header".into(), json!(row.text("header")));
-            rule.insert("format".into(), json!(row.choice("format")));
-            if let Some(username) = optional(row.text("username_field")) {
-                rule.insert("username_field".into(), json!(username));
-            }
-            Value::Object(rule)
-        })
-        .collect();
+        }
+        let paths = row.list("paths");
+        if !paths.is_empty() {
+            rule.insert("paths".into(), json!(paths));
+        }
+        let mut query = Map::new();
+        for pair in row.list("query") {
+            let Some((key, value)) = pair.split_once('=') else {
+                return Err(format!("query: write key=value, not {pair:?}"));
+            };
+            query.insert(key.trim().into(), json!(value.trim()));
+        }
+        if !query.is_empty() {
+            rule.insert("query".into(), Value::Object(query));
+        }
+        inject.push(Value::Object(rule));
+    }
     json.insert("inject".into(), Value::Array(inject));
     let sign: Vec<Value> = form
         .rows("sign")
@@ -487,13 +523,13 @@ mod tests {
         set_rows(
             &mut basic,
             "inject",
-            vec![inject_row(
-                "password",
-                &["repo.example.com".into()],
-                "authorization",
-                "basic-password",
-                "username",
-            )],
+            vec![inject_row(&json!({
+                "field": "password",
+                "hosts": ["repo.example.com"],
+                "header": "authorization",
+                "format": "basic-password",
+                "username_field": "username",
+            }))],
         );
         let spec = to_input(&basic).unwrap().into_parts().unwrap().0.unwrap();
         assert_eq!(spec.inject[0].username_field.as_deref(), Some("username"));
@@ -502,6 +538,46 @@ mod tests {
             field.value = "x".into();
         }
         assert_eq!(filled.into_parts().unwrap().0.unwrap(), spec);
+
+        // パスとクエリの条件、プレースホルダーの欄も残る。
+        set_rows(
+            &mut basic,
+            "inject",
+            vec![
+                inject_row(&json!({
+                    "field": "username",
+                    "placeholder_field": "password",
+                    "hosts": ["repo.example.com"],
+                    "header": "authorization",
+                    "paths": ["/v1/**", "/v2"],
+                    "query": { "account": "acme", "scope": "read*" },
+                })),
+                inject_row(&json!({
+                    "field": "password",
+                    "hosts": ["repo.example.com"],
+                    "header": "authorization",
+                })),
+            ],
+        );
+        let spec = to_input(&basic).unwrap().into_parts().unwrap().0.unwrap();
+        assert_eq!(spec.inject[0].placeholder_field(), "password");
+        assert_eq!(spec.inject[0].paths, ["/v1/**", "/v2"]);
+        assert_eq!(spec.inject[0].query["scope"], "read*");
+        let edit = edit_form("alice", "repo", &spec);
+        assert_eq!(
+            edit.rows("inject")[0].text("query"),
+            "account=acme, scope=read*"
+        );
+        let mut filled = to_input(&edit).unwrap();
+        for field in filled.fields.values_mut() {
+            field.value = "x".into();
+        }
+        assert_eq!(filled.into_parts().unwrap().0.unwrap(), spec);
+        let mut bad = edit.rows("inject").to_vec();
+        bad[0].set_text("query", "account");
+        let mut edit = edit;
+        set_rows(&mut edit, "inject", bad);
+        assert!(to_input(&edit).is_err());
     }
 
     #[test]

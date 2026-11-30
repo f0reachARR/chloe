@@ -615,6 +615,17 @@ export interface components {
             format?: components["schemas"]["InjectFormat"];
             header: string;
             hosts: string[];
+            /** @description 差し替えるパスのグロブ。省くとすべてのパス。 */
+            paths?: string[];
+            /**
+             * @description 探すプレースホルダーの欄。省くと `field`。`field` と分けると、同じプレースホルダーを
+             *     条件によって別の欄の値に差し替えられる。
+             */
+            placeholder_field?: string | null;
+            /** @description 差し替えるクエリの条件 (キーごとの値のグロブ)。すべてを満たすときだけ差し替える。 */
+            query?: {
+                [key: string]: string;
+            };
             /** @description `basic-password` で、Basic 認証のユーザー名として差し替える欄。 */
             username_field?: string | null;
         };

@@ -60,11 +60,7 @@ impl PathRule {
                 .iter()
                 .map(|m| m.to_ascii_uppercase())
                 .collect(),
-            paths: config
-                .paths
-                .iter()
-                .map(|p| segments(&p.to_ascii_lowercase()))
-                .collect(),
+            paths: config.paths.iter().map(|p| pattern(p)).collect(),
             action: config.action,
         }
     }
@@ -73,7 +69,7 @@ impl PathRule {
     pub fn matches(&self, host: &str, method: &str, path: &[String]) -> bool {
         host_matches(host, &self.hosts)
             && (self.methods.is_empty() || self.methods.iter().any(|m| m == method))
-            && (self.paths.is_empty() || self.paths.iter().any(|p| glob(p, path)))
+            && matches_any(&self.paths, path)
     }
 }
 
@@ -95,12 +91,75 @@ pub(crate) fn normalize(path_and_query: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// パスのグロブを、小文字にした階層の列にする。
+pub(crate) fn pattern(glob: &str) -> Vec<String> {
+    segments(&glob.to_ascii_lowercase())
+}
+
+/// 正規化したパス ([`normalize`]) が、グロブ ([`pattern`]) のどれかに一致するか。
+/// グロブが空ならどのパスにも一致する。
+pub(crate) fn matches_any(patterns: &[Vec<String>], path: &[String]) -> bool {
+    patterns.is_empty() || patterns.iter().any(|p| glob(p, path))
+}
+
 fn segments(pattern: &str) -> Vec<String> {
     pattern
         .split('/')
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// クエリをキーと値の組の列にする。キーと値はパーセントエンコードと `+` (空白) を戻す。
+/// 戻せないものがあれば `None` を返す。
+pub(crate) fn query_pairs(path_and_query: &str) -> Option<Vec<(String, String)>> {
+    let Some((_, query)) = path_and_query.split_once('?') else {
+        return Some(vec![]);
+    };
+    let query = query.split('#').next().unwrap_or_default();
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            Some((decode_component(key)?, decode_component(value)?))
+        })
+        .collect()
+}
+
+/// クエリの条件 (キーと値のグロブ) をすべて満たすか。条件のキーが要求になければ一致しない。
+/// 同じキーが何度も出てくるときは、どれを使うかが上流のサーバーによって違うので、すべての値が
+/// 一致しなければならない。キーと値は大文字と小文字を区別する。
+pub(crate) fn query_matches(conditions: &[(String, String)], pairs: &[(String, String)]) -> bool {
+    conditions.iter().all(|(key, pattern)| {
+        let mut values = pairs.iter().filter(|(k, _)| k == key).peekable();
+        values.peek().is_some() && values.all(|(_, value)| segment_matches(pattern, value))
+    })
+}
+
+/// クエリのキーか値を戻す。`+` は空白にする。
+fn decode_component(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// `/` を除くパーセントエンコードを戻す。`%2F` は階層の区切りと区別するため戻さない。
@@ -207,6 +266,50 @@ mod tests {
         assert!(!matches("/a*b*c", "/aXXcYYb"));
         assert!(matches("/", "/"));
         assert!(matches("/**", "/anything/at/all"));
+    }
+
+    fn pairs(p: &str) -> Vec<(String, String)> {
+        query_pairs(p).unwrap()
+    }
+
+    fn conditions(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn parses_queries() {
+        assert_eq!(pairs("/a"), []);
+        assert_eq!(pairs("/a?"), []);
+        assert_eq!(
+            pairs("/a?x=1&&y&z=a%20b+c&%41=%3D#frag"),
+            conditions(&[("x", "1"), ("y", ""), ("z", "a b c"), ("A", "=")])
+        );
+        assert!(query_pairs("/a?x=%zz").is_none());
+        assert!(query_pairs("/a?x=%ff").is_none());
+    }
+
+    #[test]
+    fn query_conditions() {
+        let cond = conditions(&[("service", "git-upload-pack"), ("v", "2*")]);
+        let ok = |q: &str| query_matches(&cond, &pairs(q));
+        assert!(ok("/?v=2.1&service=git-upload-pack"));
+        assert!(ok("/?service=git%2Dupload%2Dpack&v=2"));
+        // 足りない、違う、大文字と小文字が違う。
+        assert!(!ok("/?service=git-upload-pack"));
+        assert!(!ok("/?service=git-receive-pack&v=2"));
+        assert!(!ok("/?service=Git-Upload-Pack&v=2"));
+        assert!(!ok("/?Service=git-upload-pack&v=2"));
+        // 同じキーが重なれば、すべての値が一致しなければならない。
+        assert!(!ok(
+            "/?service=git-upload-pack&service=git-receive-pack&v=2"
+        ));
+        assert!(ok("/?service=git-upload-pack&service=git-upload-pack&v=2"));
+        assert!(query_matches(&[], &pairs("/?anything=1")));
+        // 値が空でも、キーがあれば `*` に一致する。
+        assert!(query_matches(&conditions(&[("k", "*")]), &pairs("/?k")));
+        assert!(!query_matches(&conditions(&[("k", "*")]), &pairs("/?j=1")));
     }
 
     #[test]

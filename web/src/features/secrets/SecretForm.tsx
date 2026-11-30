@@ -26,6 +26,7 @@ import {
   newInject,
   newSign,
   signFields,
+  splitQueryCondition,
   validateSecretName,
 } from './secret';
 
@@ -211,6 +212,34 @@ function Inject({ form, fieldNames }: { form: Form; fieldNames: string[] }) {
               />
             )}
           </SimpleGrid>
+          <TagsInput
+            label="Only on paths"
+            description="Leave empty for every path. * matches one segment, ** any number of segments."
+            placeholder="/v1/**"
+            splitChars={[',', ' ']}
+            {...form.getInputProps(`inject.${index}.paths`)}
+          />
+          <TagsInput
+            label="Only with query"
+            description="key=value; every condition must hold. * in a value matches anything."
+            placeholder="account=acme"
+            splitChars={[',']}
+            {...form.getInputProps(`inject.${index}.query`)}
+          />
+          {fieldNames.length > 1 && (
+            <Select
+              label="Placeholder to look for"
+              description="Inject the value of Field for another field's placeholder, so conditions can pick the value."
+              placeholder="Same as Field"
+              clearable
+              data={fieldNames}
+              {...form.getInputProps(`inject.${index}.placeholderField`)}
+              value={rule.placeholderField || null}
+              onChange={(value) =>
+                form.setFieldValue(`inject.${index}.placeholderField`, value ?? '')
+              }
+            />
+          )}
         </Item>
       ))}
     </Section>
@@ -333,7 +362,16 @@ export function SecretForm({
         name: (name) => validateSecretName(name),
         value: required('the value'),
       },
-      inject: { hosts: someHosts, header: required('a header') },
+      inject: {
+        hosts: someHosts,
+        header: required('a header'),
+        paths: (paths) =>
+          paths.every((path) => path.startsWith('/')) ? null : 'Start each path with /',
+        query: (query) =>
+          query.every((condition) => splitQueryCondition(condition) !== null)
+            ? null
+            : 'Write each condition as key=value',
+      },
       sign: { hosts: someHosts },
       files: { path: (path) => (path.startsWith('/') ? null : 'Use an absolute path') },
     },

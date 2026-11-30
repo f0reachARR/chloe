@@ -109,6 +109,29 @@ describe('toValueInput', () => {
     });
     expect(input.sign).toEqual(aws.sign);
   });
+
+  it('keeps inject conditions when only the values change', () => {
+    const scoped: Schemas['SecretSpec'] = {
+      fields: {
+        value: { env: ['API_KEY'], placeholder: '{id}' },
+        acme: { placeholder: '{id}' },
+      },
+      inject: [
+        {
+          field: 'acme',
+          placeholder_field: 'value',
+          hosts: ['api.example.com'],
+          header: 'authorization',
+          format: 'replace',
+          paths: ['/v1/**'],
+          query: { account: 'acme', scope: 'read*' },
+        },
+        { field: 'value', hosts: ['api.example.com'], header: 'authorization', format: 'replace' },
+      ],
+    };
+    const input = toValueInput('key', scoped, false, { value: 'd', acme: 'a' });
+    expect(input.inject).toEqual(scoped.inject);
+  });
 });
 
 describe('helpers', () => {

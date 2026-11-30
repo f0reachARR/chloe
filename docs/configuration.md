@@ -70,6 +70,7 @@ hosts = ["api.github.com", "uploads.github.com"]
 header = "authorization"
 ```
 
+Inject rules can also have `paths` and `query` conditions ([Inject only on some paths or queries](usage.md#inject-only-on-some-paths-or-queries)).
 To target GitHub Enterprise Server, change `hosts` to that server's hosts.
 Set `api_url` and `web_url` in the GitHub App configuration to the same hosts.
 

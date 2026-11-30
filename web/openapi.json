@@ -2548,6 +2548,30 @@
               "type": "string"
             }
           },
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "差し替えるパスのグロブ。省くとすべてのパス。"
+          },
+          "placeholder_field": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "探すプレースホルダーの欄。省くと `field`。`field` と分けると、同じプレースホルダーを\n条件によって別の欄の値に差し替えられる。"
+          },
+          "query": {
+            "type": "object",
+            "description": "差し替えるクエリの条件 (キーごとの値のグロブ)。すべてを満たすときだけ差し替える。",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "username_field": {
             "type": [
               "string",

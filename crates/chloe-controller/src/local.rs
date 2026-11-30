@@ -195,7 +195,14 @@ async fn write_policy(state: &Path, spec: &RunnerSpec) -> Result<(), Error> {
 /// (VM の DNS の許可リストは、呼び出し側が `config/policy.json` から作り直させる)。
 pub(crate) async fn send_policy(state: &Path, spec: &RunnerSpec) -> Result<(), Error> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let line = serde_json::json!({ "policy": spec.policy }).to_string();
+    let mut line = serde_json::json!({ "policy": spec.policy });
+    // 古いプロキシが知らない機能を使う方針は、その機能を求めて送る。古いプロキシは知らない項目を
+    // 含む更新を断るので、条件を読み飛ばして広く差し替えることがない。
+    let requires = spec.policy.requires();
+    if !requires.is_empty() {
+        line["requires"] = serde_json::json!(requires);
+    }
+    let line = line.to_string();
     let mut stream = tokio::net::UnixStream::connect(state.join("egress.sock")).await?;
     stream.write_all(format!("{line}\n").as_bytes()).await?;
     let mut response = String::new();

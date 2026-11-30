@@ -3,8 +3,10 @@
 //! 接続ごとに JSON を一行受け取り、一行で答える。
 //!
 //! ```json
-//! {"policy": {...PolicyConfig...}}
+//! {"policy": {...PolicyConfig...}, "requires": ["inject-conditions"]}
 //! ```
+//!
+//! `requires` は省ける。
 //!
 //! 本物の値は送らない (差し替えのたびに問い合わせる。[`crate::secrets`])。ソケットは権限 600 で作り、プロキシと同じ利用者 (ランナーの状態のディレクトリの持ち主) だけが
 //! つなげる。
@@ -38,10 +40,15 @@ impl SharedPolicy {
     }
 }
 
+/// `requires` は方針を正しく当てるのに要る機能 ([`chloe_policy::PolicyConfig::requires`])。
+/// 知らない機能を求められたら断る。`requires` のない古いプロキシは、`deny_unknown_fields` で
+/// 更新ごと断る (条件を読み飛ばして広く差し替えることはない)。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Update {
     policy: PolicyConfig,
+    #[serde(default)]
+    requires: Vec<String>,
 }
 
 pub async fn serve(path: &Path, shared: SharedPolicy) -> Result<()> {
@@ -76,6 +83,13 @@ pub async fn serve(path: &Path, shared: SharedPolicy) -> Result<()> {
 /// 更新を当てて、差し替えの規則の数を返す。失敗したら今の方針を変えない。
 fn apply(line: &str, shared: &SharedPolicy) -> Result<usize> {
     let update: Update = serde_json::from_str(line).context("invalid update")?;
+    if let Some(feature) = update
+        .requires
+        .iter()
+        .find(|f| !chloe_policy::FEATURES.contains(&f.as_str()))
+    {
+        anyhow::bail!("unsupported policy feature: {feature}");
+    }
     let rules = update.policy.inject.len() + update.policy.sign.len();
     shared.replace(Policy::new(update.policy));
     Ok(rules)
@@ -169,6 +183,21 @@ mod tests {
         assert!(send(with_secret.to_string()).await.contains("error"));
         assert_eq!(
             injected(&shared, "token ghu_chloeA"),
+            ["CHLOE_SECRET_GITHUB_TOKEN"]
+        );
+
+        // 知っている機能を求める更新は受け付け、知らない機能を求める更新は断る。
+        let mut with_feature: serde_json::Value =
+            serde_json::from_str(&update("ghu_chloeB")).unwrap();
+        with_feature["requires"] = serde_json::json!([chloe_policy::FEATURE_INJECT_CONDITIONS]);
+        assert!(send(with_feature.to_string()).await.contains("\"ok\":true"));
+        with_feature["requires"] = serde_json::json!(["from-the-future"]);
+        with_feature["policy"] = serde_json::from_str::<serde_json::Value>(&update("ghu_chloeC"))
+            .unwrap()["policy"]
+            .clone();
+        assert!(send(with_feature.to_string()).await.contains("error"));
+        assert_eq!(
+            injected(&shared, "token ghu_chloeB"),
             ["CHLOE_SECRET_GITHUB_TOKEN"]
         );
         let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
