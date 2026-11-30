@@ -296,12 +296,14 @@ pub fn build_spec(
             allow(&rule_name, &rule.hosts, &mut policy);
             policy.inject.push(InjectRuleConfig {
                 name: rule_name,
-                placeholder: credential(&rule.field).placeholder,
+                placeholder: credential(rule.placeholder_field()).placeholder,
                 hosts: rule.hosts.clone(),
                 header: rule.header.clone(),
                 format: rule.format,
                 secret_env: catalog::secret_ref(name, &rule.field),
                 username: rule.username_field.as_deref().map(credential),
+                paths: rule.paths.clone(),
+                query: rule.query.clone(),
             });
         }
         for (index, rule) in spec.sign.iter().enumerate() {
@@ -451,6 +453,71 @@ mod tests {
         assert_eq!(spec.docker_disk_gib, None);
         assert_eq!(spec.vcpus, None);
         assert_eq!(spec.memory_mib, None);
+    }
+
+    #[test]
+    fn passes_inject_conditions_and_placeholder_field() {
+        let ws = Workspace {
+            id: 1,
+            owner: Owner::User("alice".into()),
+            name: "api".into(),
+            root_mode: RootMode::Ephemeral,
+            disks: Default::default(),
+            machine: Default::default(),
+            idle_stop: crate::workspace::IdleStop::Default,
+        };
+        let input: catalog::SecretInput = toml::from_str(
+            r#"
+            [fields.value]
+            env = ["API_KEY"]
+            value = "d"
+            [fields.acme]
+            value = "a"
+            [[inject]]
+            hosts = ["api.example.com"]
+            header = "authorization"
+            field = "acme"
+            placeholder_field = "value"
+            paths = ["/v1/**"]
+            query = { account = "acme" }
+            [[inject]]
+            hosts = ["api.example.com"]
+            header = "authorization"
+            "#,
+        )
+        .unwrap();
+        let placeholders = [("value", "ph-value"), ("acme", "ph-acme")]
+            .into_iter()
+            .map(|(f, v)| (("key".to_string(), f.to_string()), v.to_string()))
+            .collect();
+        let spec = build_spec(
+            &ws,
+            &BasePolicy::default(),
+            &DiskConfig::default(),
+            &MachineConfig::default(),
+            &placeholders,
+            &[("key".into(), input.into_parts().unwrap().0.unwrap())],
+        );
+        let inject = &spec.policy.inject;
+        assert_eq!(inject.len(), 2);
+        // 同じプレースホルダーを、条件のある規則では別の欄の値に差し替える。
+        assert_eq!(inject[0].placeholder, "ph-value");
+        assert_eq!(inject[0].secret_env, "CHLOE_SECRET_KEY__ACME");
+        assert_eq!(inject[0].paths, ["/v1/**"]);
+        assert_eq!(inject[0].query["account"], "acme");
+        assert_eq!(inject[1].placeholder, "ph-value");
+        assert_eq!(inject[1].secret_env, "CHLOE_SECRET_KEY");
+        assert!(!inject[1].has_conditions());
+        assert_eq!(
+            spec.policy.requires(),
+            [chloe_policy::FEATURE_INJECT_CONDITIONS]
+        );
+        // 値の置き場所の欄は VM に渡さない。
+        assert!(
+            spec.guest_env
+                .contains(&("API_KEY".into(), "ph-value".into()))
+        );
+        assert!(!spec.guest_env.iter().any(|(_, v)| v == "ph-acme"));
     }
 
     #[test]

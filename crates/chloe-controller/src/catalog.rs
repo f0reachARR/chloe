@@ -57,6 +57,23 @@ pub struct InjectSpec {
     /// `basic-password` で、Basic 認証のユーザー名として差し替える欄。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username_field: Option<String>,
+    /// 探すプレースホルダーの欄。省くと `field`。`field` と分けると、同じプレースホルダーを
+    /// 条件によって別の欄の値に差し替えられる。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder_field: Option<String>,
+    /// 差し替えるパスのグロブ。省くとすべてのパス。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// 差し替えるクエリの条件 (キーごとの値のグロブ)。すべてを満たすときだけ差し替える。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub query: BTreeMap<String, String>,
+}
+
+impl InjectSpec {
+    /// 探すプレースホルダーの欄。
+    pub fn placeholder_field(&self) -> &str {
+        self.placeholder_field.as_deref().unwrap_or(&self.field)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
@@ -269,6 +286,13 @@ impl SecretSpec {
             }
             check_hosts(&rule.hosts)?;
             check_header(&rule.header)?;
+            if let Some(field) = &rule.placeholder_field
+                && !self.fields.contains_key(field)
+            {
+                return Err(format!("inject: no such field: {field}"));
+            }
+            check_inject_paths(&rule.paths)?;
+            check_inject_query(&rule.query)?;
             if let Some(username) = &rule.username_field {
                 if rule.format != InjectFormat::BasicPassword {
                     return Err("inject: username_field needs format = \"basic-password\"".into());
@@ -567,6 +591,36 @@ fn check_file_path(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 差し替えの規則のパスのグロブ。`/` で始まり、空白と制御文字を含まない。
+fn check_inject_paths(paths: &[String]) -> Result<(), String> {
+    for path in paths {
+        let valid = path.starts_with('/')
+            && path.len() <= 1024
+            && !path.chars().any(|c| c.is_control() || c.is_whitespace())
+            && !path.contains(['?', '#']);
+        if !valid {
+            return Err(format!(
+                "inject: invalid path {path:?} (start with /, no spaces, ? or #)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 差し替えの規則のクエリの条件。キーは空でなく、キーも値も制御文字を含まない
+/// (戻したあとの文字列と比べるので、パーセントエンコードせずに書く)。
+fn check_inject_query(query: &BTreeMap<String, String>) -> Result<(), String> {
+    for (key, value) in query {
+        if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
+            return Err(format!("inject: invalid query key {key:?}"));
+        }
+        if value.len() > 1024 || value.chars().any(char::is_control) {
+            return Err(format!("inject: invalid query value for {key}: {value:?}"));
+        }
+    }
+    Ok(())
+}
+
 fn check_header(header: &str) -> Result<(), String> {
     let valid = !header.is_empty()
         && header
@@ -593,6 +647,9 @@ pub fn preset(name: &str) -> Option<SecretSpec> {
         header: "authorization".into(),
         format,
         username_field: None,
+        placeholder_field: None,
+        paths: vec![],
+        query: BTreeMap::new(),
     };
     Some(SecretSpec {
         fields: BTreeMap::from([(
@@ -810,6 +867,42 @@ mod tests {
     }
 
     #[test]
+    fn inject_conditions_and_placeholder_field() {
+        let input: SecretInput = toml::from_str(
+            r#"
+            [fields.value]
+            env = ["API_KEY"]
+            value = "default-key"
+            [fields.acme]
+            value = "acme-key"
+            [[inject]]
+            hosts = ["api.example.com"]
+            header = "authorization"
+            field = "acme"
+            placeholder_field = "value"
+            paths = ["/v1/**"]
+            query = { account = "acme" }
+            [[inject]]
+            hosts = ["api.example.com"]
+            header = "authorization"
+            "#,
+        )
+        .unwrap();
+        let spec = input.into_parts().unwrap().0.unwrap();
+        spec.validate().unwrap();
+        assert_eq!(spec.inject[0].placeholder_field(), VALUE);
+        assert_eq!(spec.inject[1].placeholder_field(), VALUE);
+        assert_eq!(spec.inject[0].query["account"], "acme");
+        // 条件のない規則は、保存する JSON も今まで通り。
+        let json = serde_json::to_value(&spec).unwrap();
+        assert_eq!(
+            json["inject"][1],
+            serde_json::json!({ "hosts": ["api.example.com"], "header": "authorization", "format": "replace" })
+        );
+        assert_eq!(serde_json::from_value::<SecretSpec>(json).unwrap(), spec);
+    }
+
+    #[test]
     fn renders_files() {
         let (spec, _) = aws_with_credentials_file().into_parts().unwrap();
         let spec = spec.unwrap();
@@ -913,6 +1006,22 @@ mod tests {
             (
                 "username without basic-password",
                 Box::new(|s| s.inject[0].username_field = Some(VALUE.into())),
+            ),
+            (
+                "unknown placeholder field",
+                Box::new(|s| s.inject[0].placeholder_field = Some("other".into())),
+            ),
+            (
+                "relative inject path",
+                Box::new(|s| s.inject[0].paths = vec!["v1/**".into()]),
+            ),
+            (
+                "inject path with query",
+                Box::new(|s| s.inject[0].paths = vec!["/v1?x=1".into()]),
+            ),
+            (
+                "empty query key",
+                Box::new(|s| s.inject[0].query = BTreeMap::from([(String::new(), "x".into())])),
             ),
             (
                 "relative path",
