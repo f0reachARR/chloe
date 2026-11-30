@@ -362,6 +362,7 @@ The agent can pick any value the rules send to that destination.
 
 A workspace that was running before an upgrade keeps its old proxy until it restarts, and the old proxy cannot apply these conditions.
 Rather than inject everywhere, it refuses updates whose rules use them and keeps its current rules, so in that workspace secret changes take effect only after `chloe ws stop` and a restart.
+This check covers only updates to running proxies: in a multi-host setup, upgrade `chloe-node` and `chloe-common` on every host before registering a definition with conditions, because an older node or a proxy started from an older package drops the conditions and injects on every path.
 
 ### Where credentials live
 

@@ -376,6 +376,7 @@ Install the newly built debs with `apt install`, the same way you installed them
 - **Guest image (`chloe-guest`)**: Workspaces use the new image from their next start. dpkg writes the new file under a different name and then swaps it in, so running VMs can keep reading the old file they have open. A running workspace keeps running on the old image until you stop it with `chloe ws stop`. A workspace with a persistent root (`persistent`) boots with its saved changes layered on top of the new image, and records in `/etc/chloe/root-outdated` inside the VM that the image version differs from the one the layer was created on (how to handle the layer when the versions differ is not decided yet).
 
 In a multi-host setup, upgrade `chloe-node`, `chloe-common`, and `chloe-guest` on every host.
+Do this before using new secret-definition features such as [inject conditions](usage.md#inject-only-on-some-paths-or-queries): an older node or proxy ignores what it does not know, and may inject a secret more widely than the definition says.
 
 ## Uninstall
 
