@@ -32,6 +32,8 @@ pub struct Mcp {
     server: Arc<Server>,
     service: oauth_as::http::AuthorizationService<OAuthStore, oauth_as::server::SystemClock>,
     tasks: rmcp::task_manager::TaskManager,
+    /// The grant that started each task; only it may read or cancel the task.
+    task_owners: std::sync::Mutex<std::collections::HashMap<String, i64>>,
     /// The public origin (`https://chloe.example.com`), the OAuth issuer.
     issuer: String,
 }
@@ -53,6 +55,7 @@ impl Mcp {
             server,
             service,
             tasks: rmcp::task_manager::TaskManager::new(),
+            task_owners: Default::default(),
             issuer,
         })
     }

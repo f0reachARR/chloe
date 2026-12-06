@@ -25,8 +25,10 @@ CREATE INDEX oauth_tokens_family ON oauth_tokens (family_id);
 
 -- A user's permission for one OAuth client to operate one workspace. Tokens carry
 -- "mcp-grant:<id>" as their subject; a token whose grant is gone is refused.
+-- AUTOINCREMENT: an id is never used again, so a token left over from a deleted grant (its
+-- workspace was deleted) cannot stand for a later grant.
 CREATE TABLE mcp_grants (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     login TEXT NOT NULL,
     workspace_id INTEGER NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
     client_id TEXT NOT NULL,

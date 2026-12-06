@@ -683,6 +683,49 @@ mod tests {
         assert!(store.get_token("other-token").await.unwrap().is_some());
     }
 
+    /// A deleted workspace takes its grants with it but not their tokens; a later grant must not
+    /// get the same id, or those tokens would stand for it.
+    #[tokio::test]
+    async fn grant_ids_are_never_used_again() {
+        use crate::workspace::{DiskSizes, IdleStop, MachineSize, RootMode, WorkspaceRef};
+        let store = Store::new(pool().await);
+        let create = |name: &'static str| {
+            let store = &store;
+            async move {
+                store
+                    .create(
+                        &WorkspaceRef::parse(name, "alice").unwrap(),
+                        RootMode::Ephemeral,
+                        DiskSizes::default(),
+                        MachineSize::default(),
+                        IdleStop::Default,
+                        "alice",
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+        let first = create("one").await;
+        let grant = store
+            .create_mcp_grant("alice", first.id, "c1", Some("Client"))
+            .await
+            .unwrap();
+        store.delete(first.id).await.unwrap();
+        assert!(store.use_mcp_grant(grant.id).await.unwrap().is_none());
+        let second = create("two").await;
+        let next = store
+            .create_mcp_grant("bob", second.id, "c2", None)
+            .await
+            .unwrap();
+        assert_ne!(next.id, grant.id);
+        assert_eq!(
+            store.mcp_grants("bob").await.unwrap(),
+            std::slice::from_ref(&next)
+        );
+        assert!(!store.delete_mcp_grant("alice", next.id).await.unwrap());
+        assert!(store.delete_mcp_grant("bob", next.id).await.unwrap());
+    }
+
     #[test]
     fn grant_subjects() {
         assert_eq!(grant_of_subject(&grant_subject(7)), Some(7));

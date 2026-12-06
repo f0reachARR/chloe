@@ -168,9 +168,14 @@ async fn main() -> Result<()> {
     };
     let listen = config.listen;
     let mcp = match config.api.as_ref().and_then(|a| a.public_url.as_deref()) {
-        Some(public_url) => Some(Arc::new(
-            mcp::Mcp::new(controller.store(), public_url).await?,
-        )),
+        // A broken OAuth record must not keep SSH and the web UI from starting.
+        Some(public_url) => match mcp::Mcp::new(controller.store(), public_url).await {
+            Ok(mcp) => Some(Arc::new(mcp)),
+            Err(e) => {
+                tracing::error!("the MCP server is disabled: {e:#}");
+                None
+            }
+        },
         None => None,
     };
     let shared = Arc::new(Shared {

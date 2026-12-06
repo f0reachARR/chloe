@@ -146,6 +146,17 @@ fn parse_request(query: &str) -> AuthorizationRequest<'static> {
 }
 
 fn page(status: StatusCode, title: &str, body: &str) -> Response {
+    page_with_redirect(status, title, body, None)
+}
+
+/// `redirect_origin` is where the consent form's answer redirects: browsers apply `form-action`
+/// to the redirects after a form submission too.
+fn page_with_redirect(
+    status: StatusCode,
+    title: &str,
+    body: &str,
+    redirect_origin: Option<&str>,
+) -> Response {
     let html = format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
@@ -160,12 +171,16 @@ fn page(status: StatusCode, title: &str, body: &str) -> Response {
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
     // The consent page must not be framed (clickjacking the Allow button).
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
-        ),
+    let form_action = match redirect_origin {
+        Some(origin) => format!("'self' {origin}"),
+        None => "'self'".to_string(),
+    };
+    let csp = format!(
+        "default-src 'none'; style-src 'unsafe-inline'; form-action {form_action}; frame-ancestors 'none'"
     );
+    if let Ok(value) = HeaderValue::from_str(&csp) {
+        headers.insert(header::CONTENT_SECURITY_POLICY, value);
+    }
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
@@ -328,7 +343,16 @@ pub async fn authorize(
         query = escape(&query),
         csrf = csrf_token(&session, &query),
     );
-    page(StatusCode::OK, "Connect to chloe", &body)
+    let redirect_origin = Url::parse(&validated.redirect_uri)
+        .ok()
+        .map(|u| u.origin().ascii_serialization())
+        .filter(|origin| origin != "null");
+    page_with_redirect(
+        StatusCode::OK,
+        "Connect to chloe",
+        &body,
+        redirect_origin.as_deref(),
+    )
 }
 
 async fn client_name(mcp: &super::Mcp, client_id: &str) -> String {
@@ -477,14 +501,19 @@ mod tests {
         assert!(!constant_time_eq(&token, "x"));
     }
 
-    async fn server() -> Arc<Server> {
+    async fn server() -> (Arc<Server>, sqlx::SqlitePool) {
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
         chloe_secrets::MIGRATOR.run(&pool).await.unwrap();
-        let store = OAuthStore::open(pool).await.unwrap();
+        (reopen(&pool).await, pool)
+    }
+
+    /// A server over the same database, as after a gateway restart.
+    async fn reopen(pool: &sqlx::SqlitePool) -> Arc<Server> {
+        let store = OAuthStore::open(pool.clone()).await.unwrap();
         Arc::new(authorization_server("https://chloe.test", store))
     }
 
@@ -518,7 +547,7 @@ mod tests {
     async fn issues_tokens_for_a_grant_and_revokes_them() {
         use base64::Engine as _;
         use sha2::Digest as _;
-        let server = server().await;
+        let (server, pool) = server().await;
         let service = service(server.clone()).unwrap();
 
         // RFC 7591: an http redirect to a non-loopback host is refused.
@@ -616,6 +645,24 @@ mod tests {
         assert_eq!(status, 200, "{rotated}");
         let access2 = rotated["access_token"].as_str().unwrap().to_string();
         assert!(server.introspect(&access2).await.unwrap().is_some());
+
+        // After a restart, the registered client, the access token and the refresh token work.
+        let server = reopen(&pool).await;
+        let service = super::service(server.clone()).unwrap();
+        assert!(server.introspect(&access2).await.unwrap().is_some());
+        let (status, rotated) = call(
+            &service,
+            "/oauth/token",
+            "application/x-www-form-urlencoded",
+            form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", rotated["refresh_token"].as_str().unwrap()),
+                ("client_id", &client_id),
+            ]),
+        )
+        .await;
+        assert_eq!(status, 200, "{rotated}");
+        let access2 = rotated["access_token"].as_str().unwrap().to_string();
 
         server.store().revoke_subject("mcp-grant:7").await.unwrap();
         assert!(server.introspect(&access2).await.unwrap().is_none());

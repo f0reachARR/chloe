@@ -122,6 +122,28 @@ check session-wait "last exit code 1" mcp session_wait '{"session": "t", "timeou
 check session-output "fin" mcp session_read '{"session": "t", "lines": 20}'
 check session-close "closed session t" mcp session_close '{"session": "t"}'
 check sessions-gone "No sessions." mcp status
+# Closing ends what ran in the session too, under runuser.
+hold_session() {
+    mcp session_open '{"name": "hold"}' >/dev/null
+    mcp session_send '{"session": "hold", "text": "sleep 4242"}'
+}
+sleepers() { mcp exec '{"command": "pgrep -a -x sleep | grep -w 4242 || echo none left"}'; }
+no_sleepers() { sleepers | grep -q 'none left'; }
+check session-hold "typed" hold_session
+wait_until 10 bash -c "$(declare -f mcp sleepers); here=$here base=$base token=$token; sleepers | grep -qw 4242" || true
+check sleeper-running "sleep 4242" sleepers
+check close-hold "closed session hold" mcp session_close '{"session": "hold"}'
+wait_until 15 bash -c "$(declare -f mcp sleepers no_sleepers); here=$here base=$base token=$token; no_sleepers" || true
+check close-ends-commands "none left" sleepers
+check exec-timeout "stopped after the timeout" mcp exec '{"command": "sleep 60", "timeout_secs": 2}'
+
+section "tasks"
+check ws-stop "stopped" as alice chloe ws stop shell
+check stopped-no-start "the workspace VM is stopped" mcp session_read '{"session": "t"}'
+check stays-stopped "the VM is stopped" mcp status
+# A client with the tasks extension gets the call that starts the VM as a task.
+check task-exec "task: completed" python3 "$here/mcp-client.py" --tasks "$base/mcp" "$token" exec '{"command": "echo task-ok"}'
+check task-output "task-ok" python3 "$here/mcp-client.py" --tasks "$base/mcp" "$token" exec '{"command": "echo task-ok"}'
 
 section "revoke"
 grant="$(as alice chloe mcp list | cut -f1 | head -1)"

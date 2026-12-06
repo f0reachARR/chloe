@@ -146,8 +146,9 @@ async fn authenticate(
     };
     let store = shared.controller.store();
     let grant = match store.use_mcp_grant(grant_id).await {
-        Ok(Some(grant)) => grant,
-        Ok(None) => return challenge(&shared, Some("the access was revoked")),
+        // The grant must be the one the token was issued for, to the same client.
+        Ok(Some(grant)) if grant.client_id == found.client_id.as_str() => grant,
+        Ok(_) => return challenge(&shared, Some("the access was revoked")),
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
     let workspace = match store.get(grant.workspace_id).await {
@@ -463,6 +464,36 @@ fn caller_of(parts: &axum::http::request::Parts) -> Result<Caller, McpError> {
         .ok_or_else(|| McpError::internal_error("no grant on the request", None))
 }
 
+/// Tasks are kept for the whole gateway; one is visible only to the grant that started it.
+fn check_task_owner(
+    mcp: &super::Mcp,
+    task_id: &str,
+    context: &RequestContext<RoleServer>,
+) -> Result<(), McpError> {
+    let caller = context
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<Caller>());
+    let owner = mcp.task_owners.lock().unwrap().get(task_id).copied();
+    match (caller, owner) {
+        (Some(caller), Some(owner)) if caller.grant == owner => Ok(()),
+        _ => Err(McpError::invalid_params(format!("no task {task_id}"), None)),
+    }
+}
+
+/// Whether the workspace's VM runs. Tools that only make sense on a running VM (a session or
+/// job is gone when the VM stops) answer without starting it.
+async fn running(shared: &Shared, workspace: &Workspace) -> Result<bool> {
+    Ok(shared
+        .controller
+        .running()
+        .await?
+        .iter()
+        .any(|ws| ws.id == workspace.id))
+}
+
+const STOPPED: &str = "the workspace VM is stopped, so it has no sessions or jobs (they end when the VM stops); session_open or exec starts it";
+
 fn query(source: Source, lines: Option<u32>, after: Option<u64>) -> ReadQuery {
     ReadQuery {
         source: match source {
@@ -488,6 +519,7 @@ impl ShellServer {
     async fn maybe_task<F>(
         &self,
         context: &RequestContext<RoleServer>,
+        grant: i64,
         status: &str,
         work: F,
     ) -> Result<CallToolResponse, McpError>
@@ -513,6 +545,11 @@ impl ShellServer {
                 }
             })
         });
+        let mut owners = mcp.task_owners.lock().unwrap();
+        // Forget the tasks the manager has evicted.
+        owners.retain(|id, _| mcp.tasks.get_task(id).is_ok());
+        owners.insert(task.task_id.clone(), grant);
+        drop(owners);
         Ok(CallToolResponse::Task(CreateTaskResult::new(task)))
     }
 
@@ -567,6 +604,7 @@ impl ShellServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let caller = caller_of(&parts)?;
+        let grant = caller.grant;
         let shared = self.shared.clone();
         let timeout = params
             .timeout_secs
@@ -601,7 +639,8 @@ impl ShellServer {
             audit(&caller, "exec", &params.command, None, started);
             result
         };
-        self.maybe_task(&context, "running the command", work).await
+        self.maybe_task(&context, grant, "running the command", work)
+            .await
     }
 
     #[tool(
@@ -614,6 +653,12 @@ impl ShellServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let caller = caller_of(&parts)?;
+        let grant = caller.grant;
+        match running(&self.shared, &caller.workspace).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(failed(STOPPED).into()),
+            Err(e) => return Ok(failed(e).into()),
+        }
         let shared = self.shared.clone();
         let tasks = context
             .client_capabilities()
@@ -633,7 +678,8 @@ impl ShellServer {
             audit(&caller, "exec_status", &params.job, None, started);
             result
         };
-        self.maybe_task(&context, "waiting for the job", work).await
+        self.maybe_task(&context, grant, "waiting for the job", work)
+            .await
     }
 
     #[tool(description = "Stop a job that exec started (SIGTERM to everything it started).")]
@@ -643,6 +689,11 @@ impl ShellServer {
         Extension(parts): Extension<axum::http::request::Parts>,
     ) -> Result<CallToolResult, McpError> {
         let caller = caller_of(&parts)?;
+        match running(&self.shared, &caller.workspace).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(failed(STOPPED)),
+            Err(e) => return Ok(failed(e)),
+        }
         let started = Instant::now();
         let request = ShellRequest::Signal {
             job: params.job.clone(),
@@ -666,6 +717,7 @@ impl ShellServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let caller = caller_of(&parts)?;
+        let grant = caller.grant;
         let shared = self.shared.clone();
         let work = async move {
             let started = Instant::now();
@@ -694,7 +746,8 @@ impl ShellServer {
             );
             result
         };
-        self.maybe_task(&context, "opening the session", work).await
+        self.maybe_task(&context, grant, "opening the session", work)
+            .await
     }
 
     #[tool(
@@ -706,6 +759,11 @@ impl ShellServer {
         Extension(parts): Extension<axum::http::request::Parts>,
     ) -> Result<CallToolResult, McpError> {
         let caller = caller_of(&parts)?;
+        match running(&self.shared, &caller.workspace).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(failed(STOPPED)),
+            Err(e) => return Ok(failed(e)),
+        }
         let started = Instant::now();
         let mut data = params.text.clone().into_bytes();
         if params.enter {
@@ -730,6 +788,11 @@ impl ShellServer {
         Extension(parts): Extension<axum::http::request::Parts>,
     ) -> Result<CallToolResult, McpError> {
         let caller = caller_of(&parts)?;
+        match running(&self.shared, &caller.workspace).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(failed(STOPPED)),
+            Err(e) => return Ok(failed(e)),
+        }
         let started = Instant::now();
         let mut data = Vec::new();
         for key in &params.keys {
@@ -769,6 +832,11 @@ impl ShellServer {
         Extension(parts): Extension<axum::http::request::Parts>,
     ) -> Result<CallToolResult, McpError> {
         let caller = caller_of(&parts)?;
+        match running(&self.shared, &caller.workspace).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(failed(STOPPED)),
+            Err(e) => return Ok(failed(e)),
+        }
         let started = Instant::now();
         let request = ShellRequest::Read {
             session: params.session.clone(),
@@ -795,6 +863,12 @@ impl ShellServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let caller = caller_of(&parts)?;
+        let grant = caller.grant;
+        match running(&self.shared, &caller.workspace).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(failed(STOPPED).into()),
+            Err(e) => return Ok(failed(e).into()),
+        }
         let shared = self.shared.clone();
         let tasks = context
             .client_capabilities()
@@ -846,7 +920,7 @@ impl ShellServer {
             );
             result
         };
-        self.maybe_task(&context, "waiting for the session", work)
+        self.maybe_task(&context, grant, "waiting for the session", work)
             .await
     }
 
@@ -859,6 +933,11 @@ impl ShellServer {
         Extension(parts): Extension<axum::http::request::Parts>,
     ) -> Result<CallToolResult, McpError> {
         let caller = caller_of(&parts)?;
+        match running(&self.shared, &caller.workspace).await {
+            Ok(true) => {}
+            Ok(false) => return Ok(failed(STOPPED)),
+            Err(e) => return Ok(failed(e)),
+        }
         let started = Instant::now();
         let request = ShellRequest::Close {
             session: params.session.clone(),
@@ -888,18 +967,20 @@ impl ServerHandler for ShellServer {
     async fn get_task(
         &self,
         request: GetTaskParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<GetTaskResult, McpError> {
         let mcp = self.shared.mcp.as_deref().expect("the MCP server");
+        check_task_owner(mcp, &request.task_id, &context)?;
         Ok(GetTaskResult::new(mcp.tasks.get_task(&request.task_id)?))
     }
 
     async fn update_task(
         &self,
         request: UpdateTaskParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
         let mcp = self.shared.mcp.as_deref().expect("the MCP server");
+        check_task_owner(mcp, &request.task_id, &context)?;
         mcp.tasks
             .update_task(&request.task_id, request.input_responses)
     }
@@ -907,9 +988,10 @@ impl ServerHandler for ShellServer {
     async fn cancel_task(
         &self,
         request: CancelTaskParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<(), McpError> {
         let mcp = self.shared.mcp.as_deref().expect("the MCP server");
+        check_task_owner(mcp, &request.task_id, &context)?;
         mcp.tasks.cancel_task(&request.task_id)
     }
 }
