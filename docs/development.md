@@ -23,7 +23,7 @@ Install Node.js and pnpm with mise or similar (the version is `packageManager` i
 ```sh
 cd web
 pnpm install
-pnpm dev            # http://localhost:5173. /api is proxied to the gateway (CHLOE_API, default http://127.0.0.1:8080)
+pnpm dev            # http://localhost:5173. /api, /mcp, /oauth and /.well-known are proxied to the gateway (CHLOE_API, default http://127.0.0.1:8080)
 pnpm typecheck
 pnpm lint           # oxlint
 pnpm format         # oxfmt (pnpm format:check to only check)
