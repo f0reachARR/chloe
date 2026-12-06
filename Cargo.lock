@@ -736,6 +736,7 @@ dependencies = [
  "chloe-policy",
  "chloe-secrets",
  "futures",
+ "oauth-as",
  "rand 0.10.3",
  "reqwest",
  "secrecy",
@@ -3394,6 +3395,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c7398b9c8b70908f6371f47ed36737907c87c52af34c268fed0bf0ceb92ead9"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "oauth-as"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9358909da93b5e023da7d35f2ed290796eb208c63384c2b00c784923b0bc3259"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "hmac 0.12.1",
+ "serde",
+ "sha2 0.10.9",
+ "subtle",
 ]
 
 [[package]]
