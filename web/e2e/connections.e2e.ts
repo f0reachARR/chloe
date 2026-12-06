@@ -36,11 +36,12 @@ test('allows a chat AI for one workspace and revokes it', async ({ page }, testI
     code_challenge: challenge,
     code_challenge_method: 'S256',
   });
+  // The gateway validates the request and sends the signed-in user to the consent page.
   await page.goto(`/oauth/authorize?${query.toString()}`);
+  await page.waitForURL((url) => url.pathname === '/connect');
   await expect(page.getByText(name)).toBeVisible();
-  await page.getByLabel('Workspace').selectOption({ label: 'acme/proj' });
-  // The consent page's CSP must let the form's answer redirect to the client: a blocked
-  // redirect never sends the request.
+  await page.getByLabel('Workspace').first().click();
+  await page.getByRole('option', { name: 'acme/proj', exact: true }).click();
   const callback = page.waitForRequest((request) => request.url().startsWith(redirectUri));
   await page.getByRole('button', { name: 'Allow' }).click();
   const url = new URL((await callback).url());

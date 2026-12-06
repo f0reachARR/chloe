@@ -45,6 +45,7 @@ allowed_users = ["alice"]
 [api]
 listen = "127.0.0.1:$api_port"
 public_url = "$base"
+mcp = true
 
 [runner]
 guest_dir = "$root/build/guest"
@@ -90,15 +91,19 @@ challenge="$(python3 -c "import base64,hashlib,sys; print(base64.urlsafe_b64enco
 query="response_type=code&client_id=$client_id&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcallback&scope=shell&state=st1&code_challenge=$challenge&code_challenge_method=S256&resource=http%3A%2F%2F127.0.0.1%3A$api_port%2Fmcp"
 # Without a session, the authorization request sends the user to sign in first.
 check sign-in-first "location: /login" curl -s -D - -o /dev/null "$base/oauth/authorize?$query"
-curl -s -b "$jar" "$base/oauth/authorize?$query" > "$work/consent.html"
-check consent-page "mcp-test" cat "$work/consent.html"
-csrf="$(grep -o 'name="csrf" value="[^"]*"' "$work/consent.html" | sed 's/.*value="//; s/"$//')"
-workspace_id="$(grep -o '<option value="[0-9]*">shell<' "$work/consent.html" | grep -o '[0-9]*')"
-location="$(curl -s -D - -o /dev/null -b "$jar" -H "Origin: $base" \
-    --data-urlencode "query=$query" --data-urlencode "csrf=$csrf" \
-    --data-urlencode "workspace=$workspace_id" --data-urlencode "action=allow" \
-    "$base/oauth/authorize" | grep -i '^location:' | tr -d '\r')"
+# Signed in, it goes on to the web UI's consent page with the same request.
+check consent-page-redirect "location: /connect?$query" curl -s -D - -o /dev/null -b "$jar" "$base/oauth/authorize?$query"
+request="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$query")"
+curl -s -b "$jar" "$base/api/v1/mcp-consent?request=$request" > "$work/consent.json"
+check consent-info '"client_name":"mcp-test"' cat "$work/consent.json"
+workspace_id="$(python3 -c 'import json,sys; print(next(w["id"] for w in json.load(open(sys.argv[1]))["workspaces"] if w["name"] == "shell"))' "$work/consent.json")"
+location="$(curl -s -b "$jar" -H "Origin: $base" -H 'Content-Type: application/json' \
+    -d "$(python3 -c 'import json,sys; print(json.dumps({"request": sys.argv[1], "allow": True, "workspace_id": int(sys.argv[2])}))' "$query" "$workspace_id")" \
+    "$base/api/v1/mcp-consent" | json "['redirect']")"
 check consent-redirect "state=st1" echo "$location"
+# An API token cannot answer for the user.
+api_token="$(as alice chloe token create t | head -1)"
+check consent-not-by-token "only from the web UI" curl -s -H "Authorization: Bearer $api_token" "$base/api/v1/mcp-consent?request=$request"
 auth_code="$(echo "$location" | grep -o 'code=[^&]*' | cut -d= -f2)"
 token="$(curl -s --data-urlencode grant_type=authorization_code --data-urlencode "code=$auth_code" \
     --data-urlencode "redirect_uri=http://127.0.0.1:9/callback" --data-urlencode "client_id=$client_id" \
