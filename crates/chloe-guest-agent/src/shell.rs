@@ -42,6 +42,12 @@ const WAIT_POLL: Duration = Duration::from_millis(100);
 /// Longest wait one request may ask for.
 const MAX_WAIT: Duration = Duration::from_secs(60 * 60);
 const READ_BUF_LEN: usize = 32 * 1024;
+/// A line longer than this is cut (a file without newlines, for example).
+const MAX_LINE_BYTES: usize = 16 * 1024;
+/// After SIGTERM for a timeout, how long a job has before SIGKILL.
+const KILL_GRACE: Duration = Duration::from_secs(5);
+/// After bash ends, how long to keep reading pipes that a background process may hold.
+const DRAIN_GRACE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub struct Shells {
@@ -67,7 +73,7 @@ impl Shells {
                 let state = self.state.lock().unwrap();
                 Ok(ShellResponse::List {
                     sessions: state.sessions.values().map(|s| s.info()).collect(),
-                    jobs: state.jobs.values().map(|j| j.info()).collect(),
+                    jobs: state.jobs.values().map(|j| j.summary()).collect(),
                 })
             }
             ShellRequest::Write { session, data } => {
@@ -112,8 +118,9 @@ impl Shells {
                 command,
                 cwd,
                 wait_ms,
+                timeout_ms,
             } => {
-                let job = self.exec(command, cwd)?;
+                let job = self.exec(command, cwd, timeout_ms.map(Duration::from_millis))?;
                 job.wait(wait_ms).await;
                 Ok(ShellResponse::Job(job.info()))
             }
@@ -196,14 +203,19 @@ impl Shells {
         Ok(session)
     }
 
-    fn exec(&self, command: String, cwd: Option<String>) -> Result<Arc<Job>> {
+    fn exec(
+        &self,
+        command: String,
+        cwd: Option<String>,
+        timeout: Option<Duration>,
+    ) -> Result<Arc<Job>> {
         if command.trim().is_empty() {
             bail!("empty command");
         }
         let mut state = self.state.lock().unwrap();
         state.next_job += 1;
         let id = format!("j{}", state.next_job);
-        let job = Job::spawn(id.clone(), command, cwd)?;
+        let job = Job::spawn(id.clone(), command, cwd, timeout)?;
         info!(job = %id, pid = job.pid, "job started");
         state.jobs.insert(id, job.clone());
         // Forget the oldest finished jobs beyond the limit.
@@ -440,10 +452,20 @@ impl Session {
         quiet && self.state().0 == SessionState::Idle
     }
 
-    /// Sends SIGHUP to every process in the terminal's session, as when a terminal closes.
+    /// Sends SIGHUP to every process in the terminal's session, as when a terminal closes, and
+    /// SIGKILL to what is left after a grace period. runuser ignores SIGHUP, so it goes to all.
     fn hang_up(&self) {
-        for pid in processes_in_session(self.pid) {
+        let sid = self.pid;
+        for pid in processes_in_session(sid) {
             send_signal(pid as i32, rustix::process::Signal::HUP);
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                tokio::time::sleep(KILL_GRACE).await;
+                for pid in processes_in_session(sid) {
+                    send_signal(pid as i32, rustix::process::Signal::KILL);
+                }
+            });
         }
     }
 }
@@ -452,7 +474,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         // Sessions leave the map only through Close, which hangs up; this catches the rest.
         if self.term.lock().unwrap().exited.is_none() {
-            send_signal(self.pid as i32, rustix::process::Signal::HUP);
+            self.hang_up();
         }
     }
 }
@@ -543,6 +565,16 @@ impl Term {
             },
         };
         let mut selected: Vec<String> = lines[(start - first) as usize..].to_vec();
+        for line in &mut selected {
+            if line.len() > MAX_LINE_BYTES {
+                let mut end = MAX_LINE_BYTES;
+                while !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                line.truncate(end);
+                truncated = true;
+            }
+        }
         if selected.len() > max_lines {
             selected.drain(..selected.len() - max_lines);
             truncated = true;
@@ -643,10 +675,16 @@ struct JobOutput {
     stderr: TailBuf,
     exit: Option<ExitStatus>,
     duration: Option<Duration>,
+    timed_out: bool,
 }
 
 impl Job {
-    fn spawn(id: String, command: String, cwd: Option<String>) -> Result<Arc<Self>> {
+    fn spawn(
+        id: String,
+        command: String,
+        cwd: Option<String>,
+        timeout: Option<Duration>,
+    ) -> Result<Arc<Self>> {
         let request = ExecRequest {
             version: PROTOCOL_VERSION,
             command: vec![
@@ -666,13 +704,14 @@ impl Job {
             .args(&args)
             .envs(process_env(&request))
             .current_dir(working_dir(&request));
-        Self::start(id, command, process)
+        Self::start(id, command, process, timeout)
     }
 
     fn start(
         id: String,
         command: String,
         mut process: tokio::process::Command,
+        timeout: Option<Duration>,
     ) -> Result<Arc<Self>> {
         let mut child = process
             .stdin(Stdio::null())
@@ -698,9 +737,33 @@ impl Job {
             done,
         });
         tokio::spawn(async move {
-            let out = collect(stdout, &output, |o| &mut o.stdout);
-            let err = collect(stderr, &output, |o| &mut o.stderr);
-            let (_, _, status) = tokio::join!(out, err, child.wait());
+            let mut out = tokio::spawn(collect(stdout, output.clone(), |o| &mut o.stdout));
+            let mut err = tokio::spawn(collect(stderr, output.clone(), |o| &mut o.stderr));
+            let status = match timeout {
+                Some(timeout) => match tokio::time::timeout(timeout, child.wait()).await {
+                    Ok(status) => status,
+                    Err(_) => {
+                        output.lock().unwrap().timed_out = true;
+                        send_signal(-(pid as i32), rustix::process::Signal::TERM);
+                        match tokio::time::timeout(KILL_GRACE, child.wait()).await {
+                            Ok(status) => status,
+                            Err(_) => {
+                                send_signal(-(pid as i32), rustix::process::Signal::KILL);
+                                child.wait().await
+                            }
+                        }
+                    }
+                },
+                None => child.wait().await,
+            };
+            // A process left in the background may keep the pipes open; the job ends with bash.
+            let drain = async {
+                let _ = (&mut out).await;
+                let _ = (&mut err).await;
+            };
+            let _ = tokio::time::timeout(DRAIN_GRACE, drain).await;
+            out.abort();
+            err.abort();
             let status = match status {
                 Ok(status) => exit_status(status),
                 Err(error) => {
@@ -753,14 +816,23 @@ impl Job {
                 .duration
                 .unwrap_or_else(|| self.started.elapsed())
                 .as_millis() as u64,
+            timed_out: output.timed_out,
         }
+    }
+
+    /// [`Job::info`] without the output, only its size.
+    fn summary(&self) -> JobInfo {
+        let mut info = self.info();
+        info.stdout.text.clear();
+        info.stderr.text.clear();
+        info
     }
 }
 
 async fn collect(
     mut reader: impl AsyncRead + Unpin,
-    output: &Mutex<JobOutput>,
-    stream: impl Fn(&mut JobOutput) -> &mut TailBuf,
+    output: Arc<Mutex<JobOutput>>,
+    stream: fn(&mut JobOutput) -> &mut TailBuf,
 ) {
     let mut buf = vec![0; READ_BUF_LEN];
     loop {
@@ -796,7 +868,7 @@ impl TailBuf {
     }
 }
 
-/// The fields of /proc/<pid>/stat after the command name.
+/// The fields of /proc/<pid>/stat after the command name: state, ppid, pgrp, session, ...
 fn stat_fields(pid: u32) -> Option<Vec<String>> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rest = &stat[stat.rfind(')')? + 1..];
@@ -822,7 +894,7 @@ fn processes_in_session(sid: u32) -> Vec<u32> {
         .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
         .filter(|pid| {
             stat_fields(*pid)
-                .and_then(|f| f.get(4)?.parse::<u32>().ok())
+                .and_then(|f| f.get(3)?.parse::<u32>().ok())
                 .is_some_and(|session| session == sid)
         })
         .collect()
@@ -970,6 +1042,7 @@ mod tests {
             "j1".into(),
             "x".into(),
             sh("echo out; echo err >&2; exit 3"),
+            None,
         )
         .unwrap();
         job.wait(10_000).await;
@@ -977,17 +1050,92 @@ mod tests {
         assert_eq!(info.exit.map(|e| e.shell_code()), Some(3));
         assert_eq!(info.stdout.text, "out\n");
         assert_eq!(info.stderr.text, "err\n");
+        assert!(!info.timed_out);
+        let summary = job.summary();
+        assert!(summary.stdout.text.is_empty());
+        assert_eq!(summary.stdout.total_bytes, 4);
+    }
+
+    #[tokio::test]
+    async fn a_background_process_does_not_keep_the_job_running() {
+        let job = Job::start("j1".into(), "x".into(), sh("sleep 30 & echo hi"), None).unwrap();
+        job.wait(5_000).await;
+        let info = job.info();
+        // Stop the sleep left behind (it shares the job's process group).
+        send_signal(-(job.pid as i32), rustix::process::Signal::KILL);
+        assert_eq!(info.exit.map(|e| e.shell_code()), Some(0), "{info:?}");
+        assert_eq!(info.stdout.text, "hi\n");
+        assert!(info.duration_ms < 5_000);
+    }
+
+    #[tokio::test]
+    async fn stops_jobs_past_their_timeout() {
+        let timeout = Some(Duration::from_millis(200));
+        let job = Job::start("j1".into(), "x".into(), sh("sleep 30"), timeout).unwrap();
+        job.wait(10_000).await;
+        let info = job.info();
+        assert!(info.timed_out);
+        assert_eq!(info.exit.and_then(|e| e.signal), Some(15));
     }
 
     #[tokio::test]
     async fn signals_reach_the_whole_job() {
-        let job = Job::start("j1".into(), "x".into(), sh("sleep 30 & sleep 30; wait")).unwrap();
+        let job = Job::start(
+            "j1".into(),
+            "x".into(),
+            sh("sleep 30 & sleep 30; wait"),
+            None,
+        )
+        .unwrap();
         job.wait(100).await;
         assert!(job.exit().is_none());
         job.signal(rustix::process::Signal::TERM.as_raw()).unwrap();
         job.wait(5_000).await;
         assert!(job.exit().is_some());
         assert!(job.signal(15).is_err());
+    }
+
+    #[test]
+    fn cuts_long_lines() {
+        let mut t = term(3, 20);
+        let mut long = vec![b'x'; MAX_LINE_BYTES * 2];
+        long.extend(b"\r\n$ ");
+        t.parser.process(&long);
+        let out = t.read(&scrollback(None, 100));
+        assert!(out.truncated);
+        assert!(out.lines.iter().all(|l| l.len() <= MAX_LINE_BYTES));
+    }
+
+    /// The shape of a session in the VM: runuser (here sh) on the PTY, the shell its child.
+    #[tokio::test]
+    async fn sessions_under_another_process_and_hanging_up() {
+        let command = pty_process::Command::new("/bin/sh")
+            .args(["-c", "bash --norc --noprofile -i; :"])
+            .env("PS1", "$ ")
+            .env("TERM", TERM);
+        let size = WindowSize { rows: 10, cols: 80 };
+        let session = Session::start("t".into(), command, true, size).unwrap();
+        let query = ReadQuery {
+            source: ReadSource::Screen,
+            after: None,
+            max_lines: 10,
+        };
+        assert!(session.wait(&WaitUntil::Idle, &query, 5_000).await.unwrap());
+        assert_eq!(session.info().state, SessionState::Idle);
+
+        session.write(b"sleep 100\r").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let info = session.info();
+        assert_eq!(info.state, SessionState::Running, "{info:?}");
+        assert_eq!(info.command.as_deref(), Some("sleep"));
+        assert_eq!(processes_in_session(session.pid).len(), 3);
+
+        // Closing ends the shell and the command, not only the process on the PTY.
+        session.hang_up();
+        let pattern = WaitUntil::Pattern("never".into());
+        session.wait(&pattern, &query, 10_000).await.unwrap();
+        assert!(matches!(session.info().state, SessionState::Exited(_)));
+        assert!(processes_in_session(session.pid).is_empty());
     }
 
     /// A real PTY: the state follows the foreground process group, and waits see the output.

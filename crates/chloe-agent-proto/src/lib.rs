@@ -93,6 +93,8 @@ pub enum ShellRequest {
         command: String,
         cwd: Option<String>,
         wait_ms: u64,
+        /// Stops the job (SIGTERM, then SIGKILL) if it runs longer than this.
+        timeout_ms: Option<u64>,
     },
     /// Waits up to `wait_ms` for a job to end. Answers [`ShellResponse::Job`].
     Job { job: String, wait_ms: u64 },
@@ -182,11 +184,14 @@ pub struct JobInfo {
     pub command: String,
     /// `None` while the job runs.
     pub exit: Option<ExitStatus>,
+    /// Empty `text` in [`ShellResponse::List`], which only counts the bytes.
     pub stdout: Tail,
     pub stderr: Tail,
     /// Unix time in seconds.
     pub started_at: u64,
     pub duration_ms: u64,
+    /// The job was stopped because it ran past its timeout.
+    pub timed_out: bool,
 }
 
 /// The end of an output stream.
