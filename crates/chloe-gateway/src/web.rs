@@ -8,27 +8,30 @@
 //! GET  /api/auth/github/callback    GitHub から戻り、ログインして / へ送る (失敗は /login?error=...)
 //! POST /api/auth/link               {"code": "..."} (`chloe web login` のコード) でログインする
 //! POST /api/auth/logout
-//! GET  /*                           web_root のファイル。ないパスには index.html を返す
+//! GET  /*                           web_root のファイル。画面のパス (web_root/app-paths.json) には
+//!                                   index.html を返し、ほかのないパスは 404
 //! ```
 //!
 //! ログインすると、セッションの値を cookie (`HttpOnly`、`SameSite=Lax`) で渡し、データベースには
 //! ハッシュだけを置く。権限は SSH と同じ。GitHub のユーザートークンはログイン名を知るために
 //! 一度だけ使い、残さない。
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::handler::Handler;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use chloe_controller::store::random_token;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 use tracing::{info, warn};
 use utoipa::ToSchema;
 
@@ -86,6 +89,9 @@ impl WebConfig {
             && !root.join("index.html").is_file()
         {
             bail!("api.web_root has no index.html: {}", root.display());
+        }
+        if let Some(root) = &api.web_root {
+            read_app_paths(root).context("api.web_root has no list of the web UI's paths")?;
         }
         Ok(())
     }
@@ -172,15 +178,64 @@ async fn api_not_found() -> Response {
     error(StatusCode::NOT_FOUND, "no such API path")
 }
 
-/// 画面のファイル。ないパスには `index.html` を返し、画面のルーティングに任せる。ただし
-/// `/assets/` は 404 にする (古い版のファイルを求められたときに、長くキャッシュさせる
-/// `/assets/` の名前で `index.html` を返さないように)。
+/// 画面のパスの一覧 (web/src/app/paths.ts)。画面のビルドが `web_root` に書く。
+const APP_PATHS_FILE: &str = "app-paths.json";
+
+/// `web_root` の `app-paths.json` を読む。
+fn read_app_paths(root: &Path) -> Result<HashSet<String>> {
+    let path = root.join(APP_PATHS_FILE);
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let paths: Vec<String> =
+        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    Ok(paths.into_iter().collect())
+}
+
+/// 画面のパスで開いたときに返す `index.html`。
+#[derive(Clone)]
+struct AppPage {
+    index: PathBuf,
+    paths: Arc<HashSet<String>>,
+}
+
+/// 画面のファイル。ファイルのないパスは、画面のパス (`app-paths.json`) なら `index.html` を返して
+/// 画面のルーティングに任せ、ほかは 404 にする。ゲートウェイの経路 (`/mcp`、`/oauth`、
+/// `/.well-known` など) で当たらなかったものも 404 になる。MCP のクライアントは認可サーバーの
+/// メタデータを候補のパスから順に探すので、ないパスに 200 の HTML を返すと次の候補に進めない。
+/// `/assets/` も 404 にする (古い版のファイルを求められたときに、長くキャッシュさせる `/assets/`
+/// の名前で `index.html` を返さないように)。
 fn static_files(root: &Path) -> Router {
-    let serve = ServeDir::new(root).fallback(ServeFile::new(root.join("index.html")));
+    let paths = read_app_paths(root).unwrap_or_else(|e| {
+        warn!("no web UI paths, so only files are served: {e:#}");
+        HashSet::new()
+    });
+    let page = AppPage {
+        index: root.join("index.html"),
+        paths: Arc::new(paths),
+    };
+    let serve = ServeDir::new(root).fallback(app_page.with_state(page));
     Router::new()
         .nest_service("/assets", ServeDir::new(root.join("assets")))
         .fallback_service(serve)
         .layer(middleware::from_fn(static_headers))
+}
+
+async fn app_page(State(page): State<AppPage>, uri: Uri) -> Response {
+    let path = uri.path();
+    let path = match path.strip_suffix('/') {
+        Some(trimmed) if !trimmed.is_empty() => trimmed,
+        _ => path,
+    };
+    if !page.paths.contains(path) {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    }
+    match tokio::fs::read(&page.index).await {
+        Ok(html) => Html(html).into_response(),
+        Err(e) => {
+            warn!("failed to read {}: {e}", page.index.display());
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
 }
 
 /// 画面のファイルに付けるヘッダー。Vite が `/assets/` に出すファイルは名前に中身のハッシュが
@@ -501,6 +556,55 @@ mod tests {
                 .unwrap()
                 .contains("Secure")
         );
+    }
+
+    #[tokio::test]
+    async fn serves_the_web_ui_only_at_its_paths() {
+        let root = std::env::temp_dir().join(format!("chloe-web-{}", random_token()));
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::create_dir_all(root.join("icons")).unwrap();
+        std::fs::write(root.join("index.html"), "<!DOCTYPE html>").unwrap();
+        std::fs::write(root.join("sw.js"), "// sw").unwrap();
+        std::fs::write(root.join("assets/a.js"), "// a").unwrap();
+        std::fs::write(
+            root.join(APP_PATHS_FILE),
+            r#"["/","/connect","/inbox","/login","/login/link"]"#,
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = static_files(&root);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let get = |path: &str| {
+            let url = format!("{base}{path}");
+            async move { reqwest::get(url).await.unwrap().status() }
+        };
+        for path in [
+            "/",
+            "/connect",
+            "/connect/",
+            "/connect?client_id=a",
+            "/login?error=e",
+            "/login/link?code=c",
+            "/sw.js",
+            "/assets/a.js",
+        ] {
+            assert_eq!(get(path).await, StatusCode::OK, "{path}");
+        }
+        for path in [
+            "/nope",
+            "/inboxx",
+            "/inbox/x",
+            "/mcp",
+            "/mcp/",
+            "/oauth/authorize",
+            "/.well-known/openid-configuration",
+            "/assets/old.js",
+            "/icons/",
+        ] {
+            assert_eq!(get(path).await, StatusCode::NOT_FOUND, "{path}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

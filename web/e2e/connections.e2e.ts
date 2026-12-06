@@ -36,6 +36,13 @@ test('allows a chat AI for one workspace and revokes it', async ({ page }, testI
     code_challenge: challenge,
     code_challenge_method: 'S256',
   });
+  // Someone who uses the web UI has its Service Worker installed; it must leave `/oauth` to the
+  // gateway instead of answering with the web UI's index.html.
+  await page.goto('/');
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   // The gateway validates the request and sends the signed-in user to the consent page.
   await page.goto(`/oauth/authorize?${query.toString()}`);
   await page.waitForURL((url) => url.pathname === '/connect');

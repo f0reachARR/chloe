@@ -115,7 +115,9 @@ Browsers limit the number of connections to the same server, so do not open a co
 
 - The built UI is not embedded in the binary; it ships in the deb and is served from files (`/usr/share/chloe/web`, `[api] web_root`).
 - Files Vite emits under `/assets/` have a content hash in their names, so they are cached for a long time; everything else (`index.html`, the Service Worker) is revalidated every time. Files not present under `/assets/` return 404.
-- The Service Worker precaches only the UI's files, and never caches `/api` responses.
+- The UI's paths are listed in `app/paths.ts` (a test checks it against the routes). The build writes them to `app-paths.json`; the gateway returns `index.html` only at those paths and 404 at any other path without a file, so `/mcp`, `/oauth`, `/.well-known` and unknown paths never get the UI. Add a new route's path there.
+- The Service Worker precaches only the UI's files, never caches `/api` responses, and answers navigations with `index.html` only at the paths in `app/paths.ts`; everything else goes to the gateway.
+- A path the UI does not know, reached by a link inside the UI, shows a "Page not found" screen.
 
 ## Tests
 
