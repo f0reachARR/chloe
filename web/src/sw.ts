@@ -10,10 +10,12 @@ declare let self: ServiceWorkerGlobalScope;
 // oxlint-disable-next-line no-underscore-dangle -- Workbox が埋め込む名前
 precacheAndRoute(self.__WB_MANIFEST);
 
-// 画面のパスは index.html で開く。`/api` (ログインの送り出しやコールバックを含む) はゲートウェイに任せる。
+// 画面のパスは index.html で開く。ゲートウェイが自分で答えるパスはゲートウェイに任せる: `/api`
+// (ログインの送り出しやコールバックを含む)、MCP の `/mcp`、OAuth の `/oauth` (チャット AI が
+// ブラウザーを送る `/oauth/authorize` を含む) と `/.well-known`。
 registerRoute(
   new NavigationRoute(createHandlerBoundToURL('/index.html'), {
-    denylist: [/^\/api\//],
+    denylist: [/^\/(?:api|mcp|oauth|\.well-known)(?:\/|$)/],
   }),
 );
 
