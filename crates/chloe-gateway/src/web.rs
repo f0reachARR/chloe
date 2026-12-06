@@ -9,6 +9,7 @@
 //! POST /api/auth/link               {"code": "..."} (`chloe web login` のコード) でログインする
 //! POST /api/auth/logout
 //! GET  /*                           web_root のファイル。ないパスには index.html を返す
+//!                                   (ゲートウェイの経路 /api、/mcp、/oauth、/.well-known の下は 404)
 //! ```
 //!
 //! ログインすると、セッションの値を cookie (`HttpOnly`、`SameSite=Lax`) で渡し、データベースには
@@ -181,6 +182,27 @@ fn static_files(root: &Path) -> Router {
         .nest_service("/assets", ServeDir::new(root.join("assets")))
         .fallback_service(serve)
         .layer(middleware::from_fn(static_headers))
+        .layer(middleware::from_fn(gateway_paths))
+}
+
+/// ゲートウェイが答えるパスの接頭辞。web/src/sw.ts の NavigationRoute の denylist と揃える。
+const GATEWAY_PREFIXES: &[&str] = &["/api", "/mcp", "/oauth", "/.well-known"];
+
+/// ゲートウェイの経路のパスで、どの経路にも当たらなかったものは、画面の `index.html` ではなく
+/// 404 にする。MCP のクライアントは認可サーバーのメタデータを候補のパスから順に探すので、ない
+/// パスに 200 の HTML を返すと、次の候補に進まずに失敗する (MCP を無効にしたときの `/mcp` も同じ)。
+async fn gateway_paths(request: Request, next: Next) -> Response {
+    if is_gateway_path(request.uri().path()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(request).await
+}
+
+fn is_gateway_path(path: &str) -> bool {
+    GATEWAY_PREFIXES.iter().any(|prefix| {
+        path.strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
 }
 
 /// 画面のファイルに付けるヘッダー。Vite が `/assets/` に出すファイルは名前に中身のハッシュが
@@ -501,6 +523,53 @@ mod tests {
                 .unwrap()
                 .contains("Secure")
         );
+    }
+
+    #[test]
+    fn gateway_paths_are_not_the_web_ui() {
+        for path in [
+            "/api",
+            "/mcp",
+            "/mcp/",
+            "/oauth/authorize",
+            "/.well-known/openid-configuration",
+            "/.well-known/oauth-authorization-server/mcp",
+        ] {
+            assert!(is_gateway_path(path), "{path}");
+        }
+        for path in [
+            "/",
+            "/connect",
+            "/connections",
+            "/mcpx",
+            "/oauthx",
+            "/assets/a.js",
+        ] {
+            assert!(!is_gateway_path(path), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn static_files_leave_gateway_paths_alone() {
+        let root = std::env::temp_dir().join(format!("chloe-web-{}", random_token()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("index.html"), "<!DOCTYPE html>").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = static_files(&root);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let get = |path: &str| {
+            let url = format!("{base}{path}");
+            async move { reqwest::get(url).await.unwrap().status() }
+        };
+        assert_eq!(get("/connect").await, StatusCode::OK);
+        assert_eq!(get("/mcp").await, StatusCode::NOT_FOUND);
+        assert_eq!(get("/oauth/authorize").await, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get("/.well-known/openid-configuration").await,
+            StatusCode::NOT_FOUND
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
