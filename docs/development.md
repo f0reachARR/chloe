@@ -39,7 +39,7 @@ Without a GitHub App, log in with the URL that `chloe web login` prints.
 
 1. Create `web/src/features/<feature>/` and write `index.ts` and, if needed, `feature.ts` (navigation items, event handlers).
 2. Add it to the list in `web/src/app/features.ts`.
-3. Write the route in `web/src/routes/_app/<path>.tsx` (screens that require login go under `_app`).
+3. Write the route in `web/src/routes/_app/<path>.tsx` (screens that require login go under `_app`), and add its path to `web/src/app/paths.ts` (the gateway and the Service Worker serve the UI only at those paths; `pnpm test` checks the list).
 
 ### API types and tests
 

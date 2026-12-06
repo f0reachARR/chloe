@@ -235,7 +235,7 @@ The control plane's certificate is reissued by the CA on every start (its key is
 | `listen` | (required) | Listen address of the admin API and web UI |
 | `tls_cert`, `tls_key` | none | TLS certificate and key (PEM). HTTPS if both are set, HTTP if neither is |
 | `public_url` | none | URL used to open the web UI in a browser (`https://chloe.example.com`; if you put a reverse proxy in front, its URL). When set, web UI login is enabled. Must not contain a path |
-| `web_root` | none | Web UI files (`/usr/share/chloe/web` in the deb). If unset, no UI files are served and only `/api` is handled |
+| `web_root` | none | Web UI files (`/usr/share/chloe/web` in the deb), the output of the web UI's build. It must contain `index.html` and `app-paths.json` (the UI's paths); the UI is served at those paths and any other path without a file returns 404. If unset, no UI files are served and only `/api` is handled |
 | `session_ttl_secs` | `1209600` (14 days) | Web UI session lifetime |
 | `mcp` | `false` | Serve the MCP server for chat AIs at `<public_url>/mcp`, with its OAuth authorization server ([Usage](usage.md#operate-a-workspace-from-a-chat-ai-mcp)). Requires `public_url` and the web UI (the consent page) |
 | `proxy_url` | none | Base for the proxy hosts that open ports published in the VM (`https://preview.example.com`). Each published port gets a host `<name>.<domain>` with a random name. Requires `public_url` too (login goes through the web UI). Must not contain a path, and the host cannot be an IP address |
