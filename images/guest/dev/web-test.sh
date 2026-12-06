@@ -50,6 +50,8 @@ admins = ["alice"]
 listen = "127.0.0.1:$api_port"
 public_url = "http://127.0.0.1:$api_port"
 web_root = "$root/web/dist"
+# The MCP server, for the consent page and Connections (web/e2e/connections.e2e.ts).
+mcp = true
 # 公開したポートは <ポート>-ws-<ID>.preview.localhost で開く (Playwright の Chromium は 127.0.0.1 に向ける)。
 proxy_url = "http://preview.localhost:$api_port"
 

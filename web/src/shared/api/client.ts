@@ -8,11 +8,13 @@ import type { components, paths } from './schema';
 export type Schemas = components['schemas'];
 export type ErrorBody = Schemas['ErrorBody'];
 
-// セッションが切れたら、ログインの画面に戻す。
+// セッションが切れたら、ログインの画面に戻す。MCP の同意の画面 (/connect) は、認可の要求を
+// 覚えてからログインさせるゲートウェイの入口 (/oauth/authorize) へ戻す。
 const redirectOnUnauthorized: Middleware = {
   onResponse({ response }) {
-    if (response.status === 401 && !window.location.pathname.startsWith('/login')) {
-      window.location.assign('/login');
+    const { pathname, search } = window.location;
+    if (response.status === 401 && !pathname.startsWith('/login')) {
+      window.location.assign(pathname === '/connect' ? `/oauth/authorize${search}` : '/login');
     }
     return response;
   },

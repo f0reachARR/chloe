@@ -79,6 +79,9 @@ impl WebConfig {
                 );
             }
         }
+        if api.mcp && api.public_url.is_none() {
+            bail!("api.mcp needs api.public_url (the OAuth issuer and the consent page)");
+        }
         if let Some(root) = &api.web_root
             && !root.join("index.html").is_file()
         {
@@ -422,6 +425,7 @@ mod tests {
             public_url: public_url.map(Into::into),
             web_root: None,
             proxy_url: None,
+            mcp: false,
             session_ttl_secs: 3600,
         }
     }
@@ -450,6 +454,16 @@ mod tests {
         assert!(WebConfig::new(&api(Some("https://chloe.example.com/chloe"))).is_err());
         assert!(WebConfig::new(&api(Some("ftp://chloe.example.com"))).is_err());
         assert!(WebConfig::new(&api(Some("chloe.example.com"))).is_err());
+    }
+
+    #[test]
+    fn mcp_needs_a_public_url() {
+        let mut config = api(None);
+        config.mcp = true;
+        assert!(WebConfig::check(&config).is_err());
+        let mut config = api(Some("https://chloe.example.com"));
+        config.mcp = true;
+        assert!(WebConfig::check(&config).is_ok());
     }
 
     #[test]

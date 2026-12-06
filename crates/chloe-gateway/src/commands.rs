@@ -24,6 +24,8 @@
 //! chloe token create NAME [--expires 30d]   (管理 API のトークン。値はこのときだけ表示する)
 //! chloe token list
 //! chloe token revoke ID
+//! chloe mcp list                       (chat AIs allowed to operate a workspace through MCP)
+//! chloe mcp revoke ID
 //! chloe key list            (Device Flow で結び付けた SSH の公開鍵)
 //! chloe key rm FINGERPRINT
 //! chloe github login         (Device Flow で GitHub のトークンを得る)
@@ -173,6 +175,8 @@ pub async fn run(shared: &Shared, login: &str, args: &[String], stdin: &[u8]) ->
         }
         ["token", "list"] => token_list(shared, login).await,
         ["token", "revoke", id] => token_revoke(shared, login, id).await,
+        ["mcp", "list"] => mcp_list(shared, login).await,
+        ["mcp", "revoke", id] => mcp_revoke(shared, login, id).await,
         ["key", "list"] => key_list(shared, login).await,
         ["key", "rm", fingerprint] => key_rm(shared, login, fingerprint).await,
         ["github", "status"] => github_status(shared, login).await,
@@ -209,7 +213,7 @@ pub async fn run(shared: &Shared, login: &str, args: &[String], stdin: &[u8]) ->
 fn help() -> String {
     let kinds = catalog::PRESETS;
     format!(
-        "usage:\n  chloe whoami\n  chloe ws list\n  chloe ws create NAME [--root persistent|ephemeral] [--workspace SIZE] [--docker SIZE] [--cpus N] [--memory MEM] [--idle TIME]\n  chloe ws root NAME persistent|ephemeral\n  chloe ws disk NAME [--workspace SIZE] [--docker SIZE]   (grows the disks from the next start)\n  chloe ws machine NAME [--cpus N] [--memory MEM]   (resizes the VM from the next start)\n  chloe ws idle NAME [TIME]   (stops the VM TIME after the last connection closes)\n  chloe ws policy show NAME\n  chloe ws policy set NAME   (reads the rules as TOML from stdin)\n  chloe ws policy rm NAME\n  chloe ws log NAME [--lines N] [--blocked]   (shows the end of the HTTP request log)\n  chloe ws ports NAME   (ports published in the VM with `chloe-ask port publish`, and their URLs)\n  chloe ws unpublish NAME PORT\n  chloe ws stop NAME\n  chloe ws rm NAME [--disks]   (--disks also deletes its disks)\n  chloe secret list [--owner OWNER]\n  chloe secret show [--owner OWNER] NAME\n  chloe secret set [--owner OWNER] NAME   (reads the value from stdin)\n  chloe secret set [--owner OWNER] NAME --spec   (reads the definition and values as TOML from stdin)\n  chloe secret rm [--owner OWNER] NAME\n  chloe policy show [OWNER]\n  chloe policy set [OWNER]   (reads TOML from stdin)\n  chloe policy rm [OWNER]\n  chloe token create NAME [--expires 30d]\n  chloe token list\n  chloe token revoke ID\n  chloe key list\n  chloe key rm FINGERPRINT\n  chloe github login|status|logout\n  chloe inbox [--all]   (asks from the agents in your workspaces)\n  chloe inbox show ID\n  chloe inbox allow ID   (adds a rule for the host to the workspace)\n  chloe inbox deny ID [MESSAGE]\n  chloe inbox answer ID [TEXT]   (an option number or any text; reads stdin without TEXT)\n  chloe web login   (a one-time URL and QR code to sign in to the web UI)\n  chloe web sessions\n  chloe web revoke ID\nOWNER is an organization (org) or a team (org/team). Without it, secrets and policy are your personal ones.\nSIZE is in GiB (50G or 50). MEM is like 8G or 512M.\nTIME is like 30m, 2h or 1d; never keeps the VM running, default uses the gateway's.\nbuilt-in secrets: {} (other names need a definition: --spec)\n",
+        "usage:\n  chloe whoami\n  chloe ws list\n  chloe ws create NAME [--root persistent|ephemeral] [--workspace SIZE] [--docker SIZE] [--cpus N] [--memory MEM] [--idle TIME]\n  chloe ws root NAME persistent|ephemeral\n  chloe ws disk NAME [--workspace SIZE] [--docker SIZE]   (grows the disks from the next start)\n  chloe ws machine NAME [--cpus N] [--memory MEM]   (resizes the VM from the next start)\n  chloe ws idle NAME [TIME]   (stops the VM TIME after the last connection closes)\n  chloe ws policy show NAME\n  chloe ws policy set NAME   (reads the rules as TOML from stdin)\n  chloe ws policy rm NAME\n  chloe ws log NAME [--lines N] [--blocked]   (shows the end of the HTTP request log)\n  chloe ws ports NAME   (ports published in the VM with `chloe-ask port publish`, and their URLs)\n  chloe ws unpublish NAME PORT\n  chloe ws stop NAME\n  chloe ws rm NAME [--disks]   (--disks also deletes its disks)\n  chloe secret list [--owner OWNER]\n  chloe secret show [--owner OWNER] NAME\n  chloe secret set [--owner OWNER] NAME   (reads the value from stdin)\n  chloe secret set [--owner OWNER] NAME --spec   (reads the definition and values as TOML from stdin)\n  chloe secret rm [--owner OWNER] NAME\n  chloe policy show [OWNER]\n  chloe policy set [OWNER]   (reads TOML from stdin)\n  chloe policy rm [OWNER]\n  chloe token create NAME [--expires 30d]\n  chloe token list\n  chloe token revoke ID\n  chloe mcp list   (chat AIs allowed to operate a workspace through MCP)\n  chloe mcp revoke ID\n  chloe key list\n  chloe key rm FINGERPRINT\n  chloe github login|status|logout\n  chloe inbox [--all]   (asks from the agents in your workspaces)\n  chloe inbox show ID\n  chloe inbox allow ID   (adds a rule for the host to the workspace)\n  chloe inbox deny ID [MESSAGE]\n  chloe inbox answer ID [TEXT]   (an option number or any text; reads stdin without TEXT)\n  chloe web login   (a one-time URL and QR code to sign in to the web UI)\n  chloe web sessions\n  chloe web revoke ID\nOWNER is an organization (org) or a team (org/team). Without it, secrets and policy are your personal ones.\nSIZE is in GiB (50G or 50). MEM is like 8G or 512M.\nTIME is like 30m, 2h or 1d; never keeps the VM running, default uses the gateway's.\nbuilt-in secrets: {} (other names need a definition: --spec)\n",
         kinds.join(", ")
     )
 }
@@ -879,6 +883,29 @@ async fn token_list(shared: &Shared, login: &str) -> Result<String, String> {
             format!("{}\t{}\t{expires}\t{used}\n", t.id, t.name)
         })
         .collect())
+}
+
+async fn mcp_list(shared: &Shared, login: &str) -> Result<String, String> {
+    let grants = ops::list_mcp_grants(shared, login).await.map_err(shown)?;
+    Ok(grants
+        .iter()
+        .map(|g| {
+            let used = g
+                .last_used_at
+                .map(|at| format!("last used at {at}"))
+                .unwrap_or_else(|| "never used".into());
+            let client = g.client_name.as_deref().unwrap_or(&g.client_id);
+            format!("{}\t{}\t{client}\t{used}\n", g.id, g.workspace)
+        })
+        .collect())
+}
+
+async fn mcp_revoke(shared: &Shared, login: &str, id: &str) -> Result<String, String> {
+    let id: i64 = id.parse().map_err(|_| format!("invalid id: {id}"))?;
+    ops::revoke_mcp_grant(shared, login, id)
+        .await
+        .map_err(shown)?;
+    Ok(format!("revoked MCP access {id}\n"))
 }
 
 async fn token_revoke(shared: &Shared, login: &str, id: &str) -> Result<String, String> {

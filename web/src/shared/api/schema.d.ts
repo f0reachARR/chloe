@@ -142,6 +142,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/mcp-consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What the consent page shows for an MCP client's authorization request. Web UI sessions only. */
+        get: operations["mcp_consent"];
+        put?: never;
+        /** @description Allows or denies an MCP client's authorization request; allowing creates the access for the chosen workspace. Web UI sessions only. Send the browser to `redirect`. */
+        post: operations["mcp_decide"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mcp-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Chat AIs you allowed to operate a workspace through the MCP server. */
+        get: operations["list_mcp_grants"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/mcp-grants/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Revokes the access and its tokens at once. */
+        delete: operations["revoke_mcp_grant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me": {
         parameters: {
             query?: never;
@@ -537,6 +589,39 @@ export interface components {
             /** @enum {string} */
             type: "ping";
         };
+        ConsentDecision: {
+            allow: boolean;
+            /** @description The authorization request: the query of `/connect`. */
+            request: string;
+            /**
+             * Format: int64
+             * @description The chosen workspace; required with `allow`.
+             */
+            workspace_id?: number | null;
+        };
+        /** @description What the consent page shows. */
+        ConsentInfo: {
+            client_id: string;
+            /** @description The name the client registered with. Anyone can register a client, so it proves nothing. */
+            client_name?: string | null;
+            /** @description Where the browser goes back after the answer. */
+            redirect_host: string;
+            /** @description The workspaces the user may choose. */
+            workspaces: components["schemas"]["ConsentWorkspace"][];
+        };
+        ConsentResult: {
+            /**
+             * @description Where to send the browser: the client's redirect URI with the code, or with
+             *     `access_denied`.
+             */
+            redirect: string;
+        };
+        ConsentWorkspace: {
+            /** Format: int64 */
+            id: number;
+            /** @description The name as in `ssh <login>+<name>@...`. */
+            name: string;
+        };
         CreateToken: {
             /** @description `30d` や `12h`。なければ期限なし。 */
             expires?: string | null;
@@ -631,6 +716,19 @@ export interface components {
         };
         LinkCode: {
             code: string;
+        };
+        /** @description A chat AI's access to one workspace through the MCP server. */
+        McpGrantInfo: {
+            client_id: string;
+            client_name?: string | null;
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int64 */
+            id: number;
+            /** Format: int64 */
+            last_used_at?: number | null;
+            /** @description The workspace's name, as in `ssh <login>+<name>@...`. */
+            workspace: string;
         };
         /** @description 呼び出し元。トークンで呼べば `token`、Web の画面のセッションなら `session` に ID が入る。 */
         Me: {
@@ -1154,6 +1252,161 @@ export interface operations {
                 content: {
                     "text/event-stream": components["schemas"]["AskEventData"];
                 };
+            };
+            /** @description 誤り */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description ゲートウェイの誤り */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    mcp_consent: {
+        parameters: {
+            query: {
+                /** @description The authorization request: the query of the consent page (`/connect`). */
+                request: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsentInfo"];
+                };
+            };
+            /** @description 誤り */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description ゲートウェイの誤り */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    mcp_decide: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsentDecision"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsentResult"];
+                };
+            };
+            /** @description 誤り */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description ゲートウェイの誤り */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_mcp_grants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpGrantInfo"][];
+                };
+            };
+            /** @description 誤り */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description ゲートウェイの誤り */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    revoke_mcp_grant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description 誤り */
             "4XX": {

@@ -52,6 +52,156 @@ pub enum ClientMessage {
     /// 今回にないファイルは消す。[`ClientMessage::Exec`] の代わりに接続して最初に送り、
     /// [`AgentMessage::FilesUpdated`] を受け取ったら接続を閉じる。
     SetFiles(Vec<GuestFile>),
+    /// Operates the persistent shell sessions and jobs that guest-agent keeps across
+    /// connections. Sent instead of [`ClientMessage::Exec`] as the first message; the agent
+    /// answers with one [`AgentMessage::Shell`] (or [`AgentMessage::Error`]) and closes.
+    /// Closing the connection early cancels a wait but never stops a session or a job.
+    Shell(ShellRequest),
+}
+
+/// A request about the persistent shell sessions and jobs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShellRequest {
+    /// Starts a login shell on a new PTY. Answers [`ShellResponse::Session`].
+    Open {
+        /// The session's name; guest-agent picks one if `None`.
+        name: Option<String>,
+        cwd: Option<String>,
+        size: WindowSize,
+    },
+    /// Answers [`ShellResponse::List`].
+    List,
+    /// Writes raw bytes (text or key sequences) to a session. Answers [`ShellResponse::Done`].
+    Write { session: String, data: Vec<u8> },
+    /// Answers [`ShellResponse::Done`].
+    Resize { session: String, size: WindowSize },
+    /// Answers [`ShellResponse::Output`].
+    Read { session: String, query: ReadQuery },
+    /// Waits until the condition holds or `timeout_ms` passes, then reads like
+    /// [`ShellRequest::Read`]. Answers [`ShellResponse::Output`].
+    Wait {
+        session: String,
+        until: WaitUntil,
+        timeout_ms: u64,
+        query: ReadQuery,
+    },
+    /// Hangs up the session's terminal and forgets it. Answers [`ShellResponse::Done`].
+    Close { session: String },
+    /// Runs a command line with `bash --login -c` and no terminal, as a job.
+    /// Waits up to `wait_ms` for it to end. Answers [`ShellResponse::Job`].
+    Exec {
+        command: String,
+        cwd: Option<String>,
+        wait_ms: u64,
+        /// Stops the job (SIGTERM, then SIGKILL) if it runs longer than this.
+        timeout_ms: Option<u64>,
+    },
+    /// Waits up to `wait_ms` for a job to end. Answers [`ShellResponse::Job`].
+    Job { job: String, wait_ms: u64 },
+    /// Sends a signal to a job's process group. Answers [`ShellResponse::Done`].
+    Signal { job: String, signal: i32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadQuery {
+    pub source: ReadSource,
+    /// For [`ReadSource::Scrollback`]: return only lines from this position, as returned in
+    /// [`Output::next`]. `None` returns the last `max_lines`.
+    pub after: Option<u64>,
+    pub max_lines: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadSource {
+    /// What the terminal shows now.
+    Screen,
+    /// Lines that scrolled off the screen, followed by the screen.
+    Scrollback,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WaitUntil {
+    /// The shell is waiting at its prompt and the output has been quiet for a moment.
+    Idle,
+    /// A regular expression matches a line after [`ReadQuery::after`] (or anywhere if `None`).
+    Pattern(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShellResponse {
+    Session(SessionInfo),
+    List {
+        sessions: Vec<SessionInfo>,
+        jobs: Vec<JobInfo>,
+    },
+    Output {
+        session: SessionInfo,
+        output: Output,
+        /// For [`ShellRequest::Wait`]: whether the condition held before the timeout.
+        matched: bool,
+    },
+    Job(JobInfo),
+    Done,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub name: String,
+    pub state: SessionState,
+    /// The foreground command while [`SessionState::Running`].
+    pub command: Option<String>,
+    /// The exit code of the last command, from the shell's OSC 133 marks.
+    pub last_exit: Option<i32>,
+    pub size: WindowSize,
+    /// Unix time in seconds.
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionState {
+    /// The shell is waiting at its prompt.
+    Idle,
+    /// A command runs in the foreground.
+    Running,
+    /// The shell has exited.
+    Exited(ExitStatus),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Output {
+    /// Plain text lines without escape sequences.
+    pub lines: Vec<String>,
+    /// For [`ReadSource::Scrollback`]: pass this as [`ReadQuery::after`] to read what follows.
+    /// The line at `next` (where the cursor is) may still change, so it is returned again.
+    pub next: u64,
+    /// Lines were left out: older ones than `max_lines`, or ones the scrollback no longer keeps.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobInfo {
+    pub id: String,
+    pub command: String,
+    /// `None` while the job runs.
+    pub exit: Option<ExitStatus>,
+    /// Empty `text` in [`ShellResponse::List`], which only counts the bytes.
+    pub stdout: Tail,
+    pub stderr: Tail,
+    /// Unix time in seconds.
+    pub started_at: u64,
+    pub duration_ms: u64,
+    /// The job was stopped because it ran past its timeout.
+    pub timed_out: bool,
+}
+
+/// The end of an output stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tail {
+    pub text: String,
+    /// Bytes the stream produced in all.
+    pub total_bytes: u64,
+    /// `text` is only the end of the stream.
+    pub truncated: bool,
 }
 
 /// guest-agent からホストへのメッセージ。
@@ -76,6 +226,8 @@ pub enum AgentMessage {
     EnvUpdated,
     /// [`ClientMessage::SetFiles`] のファイルを入れ替えた。
     FilesUpdated,
+    /// The answer to [`ClientMessage::Shell`].
+    Shell(ShellResponse),
 }
 
 /// ランナーが VM に置くファイル。
@@ -276,6 +428,60 @@ mod tests {
         let mut rest = buffered.to_vec();
         io.read_to_end(&mut rest).await.unwrap();
         assert_eq!(rest, b"raw");
+    }
+
+    /// Hosts and guest images are updated separately, so new messages go at the end of the
+    /// enums and the existing ones keep their encoding.
+    #[test]
+    fn existing_messages_keep_their_encoding() {
+        assert_eq!(postcard::to_stdvec(&ClientMessage::Activity).unwrap(), [5]);
+        assert_eq!(
+            postcard::to_stdvec(&AgentMessage::FilesUpdated).unwrap(),
+            [8]
+        );
+    }
+
+    #[tokio::test]
+    async fn shell_roundtrip() {
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let mut client = Connection::new(a);
+        let mut agent = Connection::new(b);
+        let request = ClientMessage::Shell(ShellRequest::Wait {
+            session: "1".into(),
+            until: WaitUntil::Pattern("done$".into()),
+            timeout_ms: 1000,
+            query: ReadQuery {
+                source: ReadSource::Scrollback,
+                after: Some(3),
+                max_lines: 50,
+            },
+        });
+        client.send(&request).await.unwrap();
+        assert_eq!(agent.recv::<ClientMessage>().await.unwrap(), Some(request));
+        let answer = AgentMessage::Shell(ShellResponse::Output {
+            session: SessionInfo {
+                name: "1".into(),
+                state: SessionState::Exited(ExitStatus {
+                    code: Some(0),
+                    signal: None,
+                }),
+                command: None,
+                last_exit: Some(0),
+                size: WindowSize {
+                    rows: 40,
+                    cols: 120,
+                },
+                created_at: 1,
+            },
+            output: Output {
+                lines: vec!["done".into()],
+                next: 4,
+                truncated: false,
+            },
+            matched: true,
+        });
+        agent.send(&answer).await.unwrap();
+        assert_eq!(client.recv::<AgentMessage>().await.unwrap(), Some(answer));
     }
 
     #[test]

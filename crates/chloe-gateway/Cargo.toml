@@ -20,18 +20,22 @@ chloe-policy.workspace = true
 chloe-secrets.workspace = true
 
 anyhow.workspace = true
+base64.workspace = true
 axum.workspace = true
 bytes.workspace = true
 clap.workspace = true
 futures.workspace = true
 hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
+oauth-as = { workspace = true, features = ["http"] }
 qrcode.workspace = true
 rand.workspace = true
 ratatui.workspace = true
 reqwest.workspace = true
+rmcp.workspace = true
 russh.workspace = true
 rustls.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
@@ -44,3 +48,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tui-input.workspace = true
 utoipa.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true

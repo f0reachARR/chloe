@@ -237,10 +237,14 @@ The control plane's certificate is reissued by the CA on every start (its key is
 | `public_url` | none | URL used to open the web UI in a browser (`https://chloe.example.com`; if you put a reverse proxy in front, its URL). When set, web UI login is enabled. Must not contain a path |
 | `web_root` | none | Web UI files (`/usr/share/chloe/web` in the deb). If unset, no UI files are served and only `/api` is handled |
 | `session_ttl_secs` | `1209600` (14 days) | Web UI session lifetime |
+| `mcp` | `false` | Serve the MCP server for chat AIs at `<public_url>/mcp`, with its OAuth authorization server ([Usage](usage.md#operate-a-workspace-from-a-chat-ai-mcp)). Requires `public_url` and the web UI (the consent page) |
 | `proxy_url` | none | Base for the proxy hosts that open ports published in the VM (`https://preview.example.com`). Each published port gets a host `<name>.<domain>` with a random name. Requires `public_url` too (login goes through the web UI). Must not contain a path, and the host cannot be an IP address |
 
 `public_url` is used for the GitHub login callback URL and to check the `Origin` of requests made with a web UI session.
 If it is `https://`, cookies get the `Secure` attribute.
+With `mcp = true`, `public_url` is also the issuer of the MCP server's OAuth authorization server.
+Its client registration is open to anyone (MCP clients register themselves); a client gets access only after a user allows it on the consent page.
+Chat AIs such as claude.ai connect from the internet, so `public_url` must be reachable from them over HTTPS.
 
 The `proxy_url` domain needs wildcard DNS (`*.preview.example.com`) and a certificate ([Installation](install.md#open-servers-running-in-the-vm)).
 Agents can rewrite pages served from the VM, so we recommend using a different registrable domain than `public_url` (e.g. `chloe.example.com` and `chloe-preview.example.net`).

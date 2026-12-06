@@ -195,7 +195,7 @@ async fn relay(
                         return Ok(None);
                     }
                 }
-                Some(AgentMessage::Activity { .. } | AgentMessage::Connected | AgentMessage::EnvUpdated | AgentMessage::FilesUpdated) => {}
+                Some(AgentMessage::Activity { .. } | AgentMessage::Connected | AgentMessage::EnvUpdated | AgentMessage::FilesUpdated | AgentMessage::Shell(_)) => {}
                 // 端末つきなので、出力はふつう Stdout にまとまって来る。
                 Some(AgentMessage::Stdout(data) | AgentMessage::Stderr(data)) => {
                     if tx.send(Message::Binary(data.into())).await.is_err() {

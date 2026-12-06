@@ -113,6 +113,10 @@ pub struct ApiConfig {
     /// ワイルドカードの DNS と証明書が要る。ログインに Web の画面を使うので、`public_url` も要る。
     #[serde(default)]
     pub proxy_url: Option<String>,
+    /// Serves the MCP server for chat AIs at `<public_url>/mcp`, with its OAuth authorization
+    /// server and open client registration. Needs `public_url` and the web UI (the consent page).
+    #[serde(default)]
+    pub mcp: bool,
     /// Web の画面のセッションの有効期間 (秒)。
     #[serde(default = "default_session_ttl")]
     pub session_ttl_secs: i64,

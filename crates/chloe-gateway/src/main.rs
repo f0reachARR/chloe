@@ -13,6 +13,7 @@ mod config;
 mod device_flow;
 mod github_token;
 mod internal;
+mod mcp;
 mod ops;
 mod proxy;
 mod session;
@@ -166,11 +167,28 @@ async fn main() -> Result<()> {
         None => controller,
     };
     let listen = config.listen;
+    let mcp_url = config
+        .api
+        .as_ref()
+        .filter(|a| a.mcp)
+        .and_then(|a| a.public_url.as_deref());
+    let mcp = match mcp_url {
+        // A broken OAuth record must not keep SSH and the web UI from starting.
+        Some(public_url) => match mcp::Mcp::new(controller.store(), public_url).await {
+            Ok(mcp) => Some(Arc::new(mcp)),
+            Err(e) => {
+                tracing::error!("the MCP server is disabled: {e:#}");
+                None
+            }
+        },
+        None => None,
+    };
     let shared = Arc::new(Shared {
         keys: GitHubKeys::new(&config.github_url)?,
         controller,
         github,
         config,
+        mcp,
     });
     // 複数のホストで動かすときは、chloe-node からの参加と問い合わせを受ける。
     if let Some((cluster_config, ca, credentials)) = cluster {
@@ -338,7 +356,11 @@ async fn start_api(shared: Arc<Shared>, config: &config::ApiConfig) -> Result<()
     let listener = tokio::net::TcpListener::bind(config.listen).await?;
     // プロキシのホストへの要求は、管理 API と画面の経路より先に引き取る。
     let router = axum::Router::new()
-        .fallback_service(api::router(shared.clone()).merge(web::router(shared.clone())))
+        .fallback_service(
+            mcp::router(shared.clone())
+                .merge(api::router(shared.clone()))
+                .merge(web::router(shared.clone())),
+        )
         .layer(axum::middleware::from_fn_with_state(
             shared,
             proxy::dispatch,

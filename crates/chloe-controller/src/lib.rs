@@ -9,6 +9,7 @@ pub mod cluster;
 mod controller;
 pub mod docker;
 pub mod local;
+pub mod mcp;
 pub mod ports;
 pub mod runner;
 pub mod store;

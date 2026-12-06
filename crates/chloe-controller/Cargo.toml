@@ -15,6 +15,7 @@ chloe-secrets.workspace = true
 
 base64.workspace = true
 futures.workspace = true
+oauth-as.workspace = true
 rand.workspace = true
 reqwest = { workspace = true, features = ["json"] }
 secrecy.workspace = true
@@ -28,6 +29,7 @@ tracing.workspace = true
 utoipa.workspace = true
 
 [dev-dependencies]
+oauth-as = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 toml.workspace = true
 

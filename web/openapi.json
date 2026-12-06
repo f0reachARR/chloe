@@ -323,6 +323,191 @@
         }
       }
     },
+    "/api/v1/mcp-consent": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "description": "What the consent page shows for an MCP client's authorization request. Web UI sessions only.",
+        "operationId": "mcp_consent",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "query",
+            "description": "The authorization request: the query of the consent page (`/connect`).",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentInfo"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "ゲートウェイの誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "description": "Allows or denies an MCP client's authorization request; allowing creates the access for the chosen workspace. Web UI sessions only. Send the browser to `redirect`.",
+        "operationId": "mcp_decide",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentResult"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "ゲートウェイの誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp-grants": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "description": "Chat AIs you allowed to operate a workspace through the MCP server.",
+        "operationId": "list_mcp_grants",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/McpGrantInfo"
+                  }
+                }
+              }
+            }
+          },
+          "4XX": {
+            "description": "誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "ゲートウェイの誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp-grants/{id}": {
+      "delete": {
+        "tags": [
+          "mcp"
+        ],
+        "description": "Revokes the access and its tokens at once.",
+        "operationId": "revoke_mcp_grant",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "description": "誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "5XX": {
+            "description": "ゲートウェイの誤り",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/me": {
       "get": {
         "tags": [
@@ -2285,6 +2470,92 @@
         ],
         "description": "画面からゲートウェイへのテキストのフレーム。"
       },
+      "ConsentDecision": {
+        "type": "object",
+        "required": [
+          "request",
+          "allow"
+        ],
+        "properties": {
+          "allow": {
+            "type": "boolean"
+          },
+          "request": {
+            "type": "string",
+            "description": "The authorization request: the query of `/connect`."
+          },
+          "workspace_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The chosen workspace; required with `allow`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConsentInfo": {
+        "type": "object",
+        "description": "What the consent page shows.",
+        "required": [
+          "client_id",
+          "redirect_host",
+          "workspaces"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "client_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name the client registered with. Anyone can register a client, so it proves nothing."
+          },
+          "redirect_host": {
+            "type": "string",
+            "description": "Where the browser goes back after the answer."
+          },
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConsentWorkspace"
+            },
+            "description": "The workspaces the user may choose."
+          }
+        }
+      },
+      "ConsentResult": {
+        "type": "object",
+        "required": [
+          "redirect"
+        ],
+        "properties": {
+          "redirect": {
+            "type": "string",
+            "description": "Where to send the browser: the client's redirect URI with the code, or with\n`access_denied`."
+          }
+        }
+      },
+      "ConsentWorkspace": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name as in `ssh <login>+<name>@...`."
+          }
+        }
+      },
       "CreateToken": {
         "type": "object",
         "required": [
@@ -2590,6 +2861,46 @@
         "properties": {
           "code": {
             "type": "string"
+          }
+        }
+      },
+      "McpGrantInfo": {
+        "type": "object",
+        "description": "A chat AI's access to one workspace through the MCP server.",
+        "required": [
+          "id",
+          "client_id",
+          "workspace",
+          "created_at"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "client_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "workspace": {
+            "type": "string",
+            "description": "The workspace's name, as in `ssh <login>+<name>@...`."
           }
         }
       },

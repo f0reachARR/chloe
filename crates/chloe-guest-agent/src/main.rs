@@ -3,8 +3,12 @@
 //! vsock で待ち受け、ホストからの要求ごとにプロセスを起動して、その入出力を中継する。
 //! ポート転送の要求では、VM の中から TCP で接続して、バイト列をそのまま中継する。
 //! 接続を受けるのはホスト (CID 2) からだけで、ゲスト内のプロセスからの接続は拒否する。
+//! Persistent shell sessions and jobs ([`shell`]) outlive the connections that use them.
+
+mod shell;
 
 use std::process::Stdio;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use chloe_agent_proto::{
@@ -68,27 +72,43 @@ async fn main() -> Result<()> {
         .context("failed to listen on vsock")?;
     info!(port = AGENT_PORT, "listening");
 
+    let shells = Arc::new(shell::Shells::default());
     loop {
         let (stream, peer) = listener.accept().await?;
         if peer.cid() != VMADDR_CID_HOST {
             warn!(cid = peer.cid(), "rejected connection from a non-host peer");
             continue;
         }
+        let shells = shells.clone();
         tokio::spawn(async move {
-            if let Err(error) = handle(stream).await {
+            if let Err(error) = handle(stream, &shells).await {
                 warn!("session failed: {error:#}");
             }
         });
     }
 }
 
-async fn handle(stream: VsockStream) -> Result<()> {
+async fn handle(stream: VsockStream, shells: &shell::Shells) -> Result<()> {
     let mut conn = Connection::new(stream);
     let request = match conn.recv().await? {
         Some(ClientMessage::Exec(request)) => request,
         Some(ClientMessage::Activity) => {
-            let busy = busy_markers(std::path::Path::new(ACTIVITY_DIR), ACTIVITY_TTL);
+            let mut busy = busy_markers(std::path::Path::new(ACTIVITY_DIR), ACTIVITY_TTL);
+            busy.extend(shells.busy());
+            busy.sort();
             conn.send(&AgentMessage::Activity { busy }).await?;
+            return Ok(());
+        }
+        Some(ClientMessage::Shell(request)) => {
+            // The host gives up a wait by closing; sessions and jobs keep running.
+            let answer = tokio::select! {
+                result = shells.handle(request) => match result {
+                    Ok(response) => AgentMessage::Shell(response),
+                    Err(error) => AgentMessage::Error(format!("{error:#}")),
+                },
+                _ = conn.recv::<ClientMessage>() => return Ok(()),
+            };
+            conn.send(&answer).await?;
             return Ok(());
         }
         Some(ClientMessage::Connect(request)) => return forward(conn, request).await,
@@ -118,7 +138,7 @@ async fn handle(stream: VsockStream) -> Result<()> {
             }
             return Ok(());
         }
-        _ => bail!("the first message must be Exec, Activity, Connect, SetEnv or SetFiles"),
+        _ => bail!("the first message must be Exec, Activity, Connect, SetEnv, SetFiles or Shell"),
     };
     let (mut tx, rx) = conn.split();
     if request.version != PROTOCOL_VERSION {
@@ -449,7 +469,7 @@ async fn run_with_tty(
                 }
                 Some(ClientMessage::Signal(signal)) => send_signal(&child, signal),
                 Some(ClientMessage::CloseStdin) => {}
-                Some(ClientMessage::Exec(_) | ClientMessage::Activity | ClientMessage::Connect(_) | ClientMessage::SetEnv(_) | ClientMessage::SetFiles(_)) => bail!("unexpected message"),
+                Some(ClientMessage::Exec(_) | ClientMessage::Activity | ClientMessage::Connect(_) | ClientMessage::SetEnv(_) | ClientMessage::SetFiles(_) | ClientMessage::Shell(_)) => bail!("unexpected message"),
                 // ホストが切断した。端末を閉じてプロセスに SIGHUP を届ける。
                 None => {
                     drop(input);
@@ -510,7 +530,7 @@ async fn run_with_pipes(
                 Some(ClientMessage::CloseStdin) => stdin = None,
                 Some(ClientMessage::Signal(signal)) => send_signal(&child, signal),
                 Some(ClientMessage::Resize(_)) => {}
-                Some(ClientMessage::Exec(_) | ClientMessage::Activity | ClientMessage::Connect(_) | ClientMessage::SetEnv(_) | ClientMessage::SetFiles(_)) => bail!("unexpected message"),
+                Some(ClientMessage::Exec(_) | ClientMessage::Activity | ClientMessage::Connect(_) | ClientMessage::SetEnv(_) | ClientMessage::SetFiles(_) | ClientMessage::Shell(_)) => bail!("unexpected message"),
                 None => {
                     client_open = false;
                     let _ = child.start_kill();
