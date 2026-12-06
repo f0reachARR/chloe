@@ -1302,7 +1302,7 @@ VM の中のエージェント（Claude Code、Codex）をチャットから動�
 6. 文書：`usage.md`（チャットの AI からつなぐ）、`api.md`、`configuration.md`、README。
 7. 確かめる：PTY の状態の判定、出力の切り詰め、`after` の続き読み、OAuth の流れ（PKCE の誤り、別のワークスペースへのトークンの使い回し、取り消し）は Rust のテストで確かめる。VM のテストでは、OAuth で許可してセッションを開き、`sleep` の間は `running` と作業中の印になり、終わると `idle` に戻ることを一つ確かめる。
 
-対象のクライアントが Tasks と DCR に対応していることは、利用者が確かめた（2026-12-06）。
+対象のクライアントは Tasks と DCR に対応していそうだ、と利用者は見ている（2026-12-06。chloe の側では、本物のクライアントからの接続をまだ確かめていない）。
 
 ### 途中の結果（2026-12-06）
 
@@ -1316,8 +1316,9 @@ VM の中のエージェント（Claude Code、Codex）をチャットから動�
 
 ### 結果（2026-12-06）
 
-`images/guest/dev/test-all.sh mcp`（新しい `mcp-test.sh`、26 項目）がすべて通った。
-Rust のテストは `chloe-guest-agent` が 24 本、`chloe-controller` が 65 本、`chloe-gateway` が 77 本、Vitest は 71 本が通った。
+`images/guest/dev/test-all.sh mcp`（新しい `mcp-test.sh`、36 項目）と `web`（41 項目）がすべて通った。smoke（27 項目）と mvp（268 項目）も通った。
+Rust のテストは `chloe-guest-agent` が 24 本、`chloe-controller` が 66 本、`chloe-gateway` が 77 本、Vitest は 71 本が通った。
+web を smoke、mvp と並べて回すと、ほかの確認が Docker のネットワークを作ったときに Chromium が `ERR_NETWORK_CHANGED` で読み込みを落とすことがあった。web は単独で回す。
 
 - **認可サーバーの保存**：oauth-as の `MemoryStorage` を中身にして包む `OAuthStore`（`chloe-controller` の `mcp.rs`）を書いた。トークンは SHA-256 に置き換えてから中身と SQLite に渡し、読むときに差し出されたトークンを記録に戻す。変える操作は一つずつ順に行い、終わったら SQLite に書き写す。起動したときにクライアントと期限内のトークンを読み戻す。認可コード、デバイスの許可、取り消しの記録（barrier）はメモリにだけ置く（数分で切れ、再起動をまたいで進む発行はない）。crate の適合テスト（`check_storage`）が通る。
 - **認可の入口は chloe が持つ**：oauth-as の HTTP サービスの `/authorize` は、同意の前に subject を決める作りなので、ワークスペースを選んでから許可を作る流れに合わない。`/oauth/authorize` は chloe が受け、`validate_authorization_request` と `issue_authorization_code(UserApproval::granted(.., "mcp-grant:<ID>"))` を呼ぶ。登録、トークン、取り消し、メタデータは crate のサービスに任せる。
@@ -1326,7 +1327,17 @@ Rust のテストは `chloe-guest-agent` が 24 本、`chloe-controller` が 65 
 - **ツールの名前**：`session_list` は `status` に含めた。`exec` が待ちきれなかったジョブを追うため、`exec_status` と `exec_kill` を足した。
 - **rmcp の Host の検査**：`StreamableHttpService` は既定でループバックの `Host` しか受けないので、`public_url` のホストを `allowed_hosts` に入れる。
 - **許可の一覧と取り消し**：`/api/v1/mcp-grants`、`chloe mcp list/revoke`、Web の画面の Connections。取り消すと許可を消し、その subject のトークンの family を取り消す。許可がなければトークンは断るので、取り消しはすぐ効く。
-- **確かめていないこと**：本物のチャットの AI（claude.ai など）からの接続と Tasks（VM のテストのクライアントは Tasks を申告しない）。Connections の画面の E2E（Vitest だけ）。ゲートウェイの再起動をまたいでリフレッシュトークンが使えること（Rust のテストで、保存と読み戻しだけを確かめた）。
+- **見直しで直したこと**：
+  - 許可の ID を `AUTOINCREMENT` にした。ワークスペースを消すと許可は消えるが、トークンは残る。ID を使い回すと、残ったトークンが別の人の許可として通ってしまうためである。トークンの `client_id` と許可の `client_id` が同じことも確かめる。
+  - Task は、作った許可からだけ読める、または取り消せるようにした（`TaskManager` はゲートウェイ全体で一つのため）。
+  - 同意の画面の CSP の `form-action` に戻り先のオリジンを足した。ブラウザはフォームを送ったあとのリダイレクトにも `form-action` を当てる。
+  - VM が止まっていれば、セッションとジョブのツールは VM を起動せずに答える。
+  - OAuth の記録が読めなくても、ゲートウェイは MCP だけを無効にして起動する。
+- **テストで確かめたこと**：
+  - 再起動をまたいでリフレッシュトークンと登録したクライアントが使えることを、Rust のテストで確かめる。
+  - VM のテストでは、Tasks を申告するクライアントが止まった VM に `exec` し、`tasks/get` で完了まで追う。ほかに、時間切れ、閉じたセッションのコマンドが残らないことを確かめる。
+  - `web/e2e` で、ブラウザで同意して戻り先に `code` が付くこと、Connections に出て取り消せることを確かめる。
+- **確かめていないこと**：本物のチャットの AI（claude.ai など）からの接続。
 
 ## 段階 18 以降の進め方
 
