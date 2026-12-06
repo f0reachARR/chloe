@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/f0reachARR/chloe/compare/v0.5.0...v0.6.0) (2026-12-06)
+
+
+### Features
+
+* MCP server for chat AIs to operate a workspace shell ([#22](https://github.com/f0reachARR/chloe/issues/22)) ([c8367a3](https://github.com/f0reachARR/chloe/commit/c8367a308af5f474cbb080386b0225d770401d0e))
+
 ## [0.5.0](https://github.com/f0reachARR/chloe/compare/v0.4.0...v0.5.0) (2026-11-30)
 
 
