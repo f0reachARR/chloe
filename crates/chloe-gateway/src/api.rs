@@ -104,6 +104,16 @@ impl Caller {
         }
     }
 
+    /// Refuses calls made with an API token: what only a person at the web UI should do.
+    fn only_session(&self, what: &str) -> Result<(), ops::Error> {
+        match self.via {
+            Via::Session(_) => Ok(()),
+            Via::Token(_) => Err(ops::Error::Forbidden(format!(
+                "{what} is allowed only from the web UI"
+            ))),
+        }
+    }
+
     /// トークンかセッションがまだ使え、利用者がまだログインできるかを確かめ直す。使えなければ
     /// 理由を返す。
     pub(crate) async fn recheck(&self, shared: &Shared) -> Result<(), String> {
@@ -183,6 +193,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/v1/tokens", get(list_tokens).post(create_token))
         .route("/api/v1/tokens/{id}", delete(revoke_token))
         .route("/api/v1/mcp-grants", get(list_mcp_grants))
+        .route("/api/v1/mcp-consent", get(mcp_consent).post(mcp_decide))
         .route("/api/v1/mcp-grants/{id}", delete(revoke_mcp_grant))
         .route("/api/v1/asks", get(list_asks))
         .route("/api/v1/asks/{id}", get(show_ask))
@@ -202,7 +213,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         show_workspace_policy, set_workspace_policy, remove_workspace_policy, workspace_rules,
         policy_scopes, policy_rules, show_own_policy,
         set_own_policy, remove_own_policy, show_policy, set_policy, remove_policy, list_tokens,
-        create_token, revoke_token, list_mcp_grants, revoke_mcp_grant, list_asks, show_ask, answer_ask, terminal::open, workspace_ports,
+        create_token, revoke_token, list_mcp_grants, revoke_mcp_grant, mcp_consent, mcp_decide, list_asks, show_ask, answer_ask, terminal::open, workspace_ports,
         unpublish_port,
         web::methods, web::github_start, web::link, web::logout,
     ),
@@ -1316,6 +1327,36 @@ async fn revoke_mcp_grant(
 ) -> Result<Response, ops::Error> {
     ops::revoke_mcp_grant(&shared, &caller.login, id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ConsentQuery {
+    /// The authorization request: the query of the consent page (`/connect`).
+    request: String,
+}
+
+#[utoipa::path(get, path = "/api/v1/mcp-consent", tag = "mcp", description = "What the consent page shows for an MCP client's authorization request. Web UI sessions only.", params(ConsentQuery), responses((status = 200, body = crate::mcp::ConsentInfo), (status = "4XX", description = "誤り", body = ErrorBody), (status = "5XX", description = "ゲートウェイの誤り", body = ErrorBody)))]
+async fn mcp_consent(
+    State(shared): State<Arc<Shared>>,
+    Extension(caller): Extension<Caller>,
+    Query(query): Query<ConsentQuery>,
+) -> Result<Response, ops::Error> {
+    caller.only_session("answer an MCP authorization request")?;
+    Ok(
+        Json(crate::mcp::consent_info(&shared, &caller.login, &query.request).await?)
+            .into_response(),
+    )
+}
+
+#[utoipa::path(post, path = "/api/v1/mcp-consent", tag = "mcp", description = "Allows or denies an MCP client's authorization request; allowing creates the access for the chosen workspace. Web UI sessions only. Send the browser to `redirect`.", request_body = crate::mcp::ConsentDecision, responses((status = 200, body = crate::mcp::ConsentResult), (status = "4XX", description = "誤り", body = ErrorBody), (status = "5XX", description = "ゲートウェイの誤り", body = ErrorBody)))]
+async fn mcp_decide(
+    State(shared): State<Arc<Shared>>,
+    Extension(caller): Extension<Caller>,
+    Json(body): Json<crate::mcp::ConsentDecision>,
+) -> Result<Response, ops::Error> {
+    caller.only_session("answer an MCP authorization request")?;
+    Ok(Json(crate::mcp::decide(&shared, &caller.login, body).await?).into_response())
 }
 
 #[cfg(test)]

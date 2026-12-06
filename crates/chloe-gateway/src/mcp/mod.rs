@@ -3,8 +3,7 @@
 //! ```text
 //! GET  /.well-known/oauth-protected-resource[/mcp]   where to get tokens for /mcp (RFC 9728)
 //! GET  /.well-known/oauth-authorization-server       the authorization server (RFC 8414)
-//! GET  /oauth/authorize                              sign in, pick a workspace, consent
-//! POST /oauth/authorize                              the consent form
+//! GET  /oauth/authorize                              sign in, then the web UI's consent page (/connect)
 //! POST /oauth/register, /oauth/token, /oauth/revoke  oauth-as (RFC 7591, 6749, 7009)
 //! *    /mcp                                          the MCP server (Streamable HTTP)
 //! ```
@@ -25,7 +24,10 @@ use chloe_controller::mcp::OAuthStore;
 
 use crate::session::Shared;
 
-pub use oauth::{Server, clear_resume_cookie, oauth_resume};
+pub use oauth::{
+    ConsentDecision, ConsentInfo, ConsentResult, Server, clear_resume_cookie, consent_info, decide,
+    oauth_resume,
+};
 
 /// The authorization server and the MCP service.
 pub struct Mcp {
@@ -92,10 +94,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
             "/.well-known/oauth-authorization-server",
             any(oauth::protocol),
         )
-        .route(
-            "/oauth/authorize",
-            get(oauth::authorize).post(oauth::consent),
-        )
+        .route("/oauth/authorize", get(oauth::authorize))
         .route("/oauth/{*rest}", any(oauth::protocol))
         .with_state(shared.clone())
         .merge(tools::router(shared))

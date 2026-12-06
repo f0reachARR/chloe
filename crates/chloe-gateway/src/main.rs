@@ -167,7 +167,12 @@ async fn main() -> Result<()> {
         None => controller,
     };
     let listen = config.listen;
-    let mcp = match config.api.as_ref().and_then(|a| a.public_url.as_deref()) {
+    let mcp_url = config
+        .api
+        .as_ref()
+        .filter(|a| a.mcp)
+        .and_then(|a| a.public_url.as_deref());
+    let mcp = match mcp_url {
         // A broken OAuth record must not keep SSH and the web UI from starting.
         Some(public_url) => match mcp::Mcp::new(controller.store(), public_url).await {
             Ok(mcp) => Some(Arc::new(mcp)),

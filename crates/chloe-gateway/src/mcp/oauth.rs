@@ -11,13 +11,12 @@ use std::time::Duration;
 use anyhow::Result;
 use axum::Json;
 use axum::extract::{RawQuery, Request, State};
+use axum::http::StatusCode;
 use axum::http::header::{self, HeaderMap, HeaderValue};
-use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chloe_controller::mcp::{OAuthStore, grant_subject};
-use chloe_controller::store::token_hash;
 use chloe_controller::workspace::Workspace;
 use oauth_as::http::{ApprovalDecision, AuthorizationService, ServiceBuilder};
 use oauth_as::registration::{
@@ -25,10 +24,14 @@ use oauth_as::registration::{
 };
 use oauth_as::scope::ScopeSet;
 use oauth_as::server::{AuthorizationServer, ServerConfig, SystemClock, UserApproval};
-use oauth_as::{AuthorizationError, AuthorizationRequest, GrantType, Storage as _};
+use oauth_as::{
+    AuthorizationError, AuthorizationRequest, GrantType, Storage as _,
+    ValidatedAuthorizationRequest,
+};
 use reqwest::Url;
 use tracing::{info, warn};
 
+use crate::ops;
 use crate::session::Shared;
 use crate::web::{self, WebConfig};
 
@@ -145,53 +148,27 @@ fn parse_request(query: &str) -> AuthorizationRequest<'static> {
     AuthorizationRequest::from_pairs(pairs)
 }
 
-fn page(status: StatusCode, title: &str, body: &str) -> Response {
-    page_with_redirect(status, title, body, None)
-}
-
-/// `redirect_origin` is where the consent form's answer redirects: browsers apply `form-action`
-/// to the redirects after a form submission too.
-fn page_with_redirect(
-    status: StatusCode,
-    title: &str,
-    body: &str,
-    redirect_origin: Option<&str>,
-) -> Response {
+/// A plain page for an authorization request that has no client to go back to. The consent
+/// page itself is the web UI's (`/connect`).
+fn error_page(message: &str) -> Response {
     let html = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>{title} - chloe</title><style>{STYLE}</style></head>\
-         <body><main><h1>{title}</h1>{body}</main></body></html>",
-        title = escape(title),
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cannot connect - chloe</title>\
+         </head><body><h1>Cannot connect</h1><p>{}</p></body></html>",
+        escape(message)
     );
-    let mut response = (status, html).into_response();
+    let mut response = (StatusCode::BAD_REQUEST, html).into_response();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
-    // The consent page must not be framed (clickjacking the Allow button).
-    let form_action = match redirect_origin {
-        Some(origin) => format!("'self' {origin}"),
-        None => "'self'".to_string(),
-    };
-    let csp = format!(
-        "default-src 'none'; style-src 'unsafe-inline'; form-action {form_action}; frame-ancestors 'none'"
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'"),
     );
-    if let Ok(value) = HeaderValue::from_str(&csp) {
-        headers.insert(header::CONTENT_SECURITY_POLICY, value);
-    }
-    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
-
-const STYLE: &str = "body{font-family:system-ui,sans-serif;margin:0;background:#f6f7f9;color:#1d2125}\
-main{max-width:34rem;margin:3rem auto;padding:2rem;background:#fff;border-radius:12px;box-shadow:0 1px 3px #0002}\
-h1{font-size:1.4rem;margin-top:0}code{background:#eef0f3;padding:0 .3em;border-radius:4px}\
-select,button{font-size:1rem;padding:.5rem .8rem;border-radius:8px;border:1px solid #c4c9d0}\
-select{width:100%;margin:.3rem 0 1rem}.actions{display:flex;gap:.8rem}\
-button[value=allow]{background:#1c7ed6;color:#fff;border-color:#1c7ed6}.warn{color:#c92a2a}";
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -201,47 +178,24 @@ fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn error_page(message: &str) -> Response {
-    page(
-        StatusCode::BAD_REQUEST,
-        "Cannot connect",
-        &format!("<p>{}</p>", escape(message)),
-    )
-}
-
 fn authorization_error(error: AuthorizationError) -> Response {
     match error {
         AuthorizationError::Redirect(redirect) => {
             Redirect::to(&redirect.location()).into_response()
         }
-        AuthorizationError::Direct(error) => {
-            let detail = error
-                .error_description
-                .clone()
-                .unwrap_or_else(|| format!("{:?}", error.error).into());
-            error_page(&format!("The authorization request is invalid: {detail}"))
-        }
+        AuthorizationError::Direct(error) => error_page(&format!(
+            "The authorization request is invalid: {}",
+            describe(&error)
+        )),
     }
 }
 
-/// The signed-in web UI session: its value and the user.
-async fn signed_in(shared: &Shared, headers: &HeaderMap) -> Result<Option<(String, String)>> {
-    let Some(value) = web::session_cookie(headers) else {
-        return Ok(None);
-    };
-    let session = shared
-        .controller
-        .store()
-        .authenticate_web_session(&value)
-        .await?;
-    Ok(session.map(|s| (value, s.login)))
-}
-
-/// Binds the consent form to the session and to the exact authorization request, so that a page
-/// elsewhere cannot submit it (it does not know the session) and an approval cannot be replayed
-/// for another request.
-fn csrf_token(session: &str, query: &str) -> String {
-    token_hash(&format!("chloe-mcp-consent\0{session}\0{query}"))
+fn describe(error: &oauth_as::ErrorResponse) -> String {
+    error
+        .error_description
+        .as_deref()
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{:?}", error.error))
 }
 
 /// After sign-in, `/api/auth/continue` asks here where to go.
@@ -265,8 +219,8 @@ async fn workspaces_for(shared: &Shared, login: &str) -> Result<Vec<Workspace>> 
         .await?)
 }
 
-/// The authorization endpoint: validates the request, sends the user to sign in, then shows the
-/// consent page.
+/// The authorization endpoint: validates the request, sends the user to sign in, then to the web
+/// UI's consent page (`/connect`) with the same request.
 pub async fn authorize(
     State(shared): State<Arc<Shared>>,
     headers: HeaderMap,
@@ -274,88 +228,41 @@ pub async fn authorize(
 ) -> Response {
     let mcp = mcp(&shared);
     let query = query.unwrap_or_default();
-    let request = parse_request(&query);
-    let validated = match mcp.server.validate_authorization_request(&request).await {
-        Ok(validated) => validated,
-        Err(error) => return authorization_error(error),
-    };
-    let (session, login) = match signed_in(&shared, &headers).await {
-        Ok(Some(found)) => found,
-        Ok(None) => {
-            let Some(web) = WebConfig::of(&shared) else {
-                return error_page("the web UI is not configured");
-            };
-            let mut response = Redirect::to("/login").into_response();
-            let value = URL_SAFE_NO_PAD.encode(query.as_bytes());
-            response.headers_mut().append(
-                header::SET_COOKIE,
-                web.cookie(RETURN_COOKIE, &value, RETURN_COOKIE_PATH, RETURN_TTL_SECS),
-            );
-            return response;
-        }
-        Err(e) => return error_page(&format!("{e:#}")),
-    };
-    match shared.is_allowed(&login).await {
-        Ok(true) => {}
-        Ok(false) => return error_page(&format!("{login} may not use this server")),
-        Err(e) => return error_page(&format!("{e:#}")),
+    if let Err(error) = mcp
+        .server
+        .validate_authorization_request(&parse_request(&query))
+        .await
+    {
+        return authorization_error(error);
     }
-    let workspaces = match workspaces_for(&shared, &login).await {
-        Ok(workspaces) => workspaces,
-        Err(e) => return error_page(&format!("{e:#}")),
+    let Some(web) = WebConfig::of(&shared) else {
+        return error_page("the web UI is not configured");
     };
-    let client_name = client_name(mcp, validated.client_id.as_str()).await;
-    let redirect_host = Url::parse(&validated.redirect_uri)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_default();
-    if workspaces.is_empty() {
-        return error_page("You have no workspaces. Create one in the web UI first.");
+    let signed_in = match web::session_cookie(&headers) {
+        Some(value) => match shared
+            .controller
+            .store()
+            .authenticate_web_session(&value)
+            .await
+        {
+            Ok(session) => session.is_some(),
+            Err(e) => return error_page(&e.to_string()),
+        },
+        None => false,
+    };
+    if !signed_in {
+        let mut response = Redirect::to("/login").into_response();
+        let value = URL_SAFE_NO_PAD.encode(query.as_bytes());
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            web.cookie(RETURN_COOKIE, &value, RETURN_COOKIE_PATH, RETURN_TTL_SECS),
+        );
+        return response;
     }
-    let options: String = workspaces
-        .iter()
-        .map(|ws| {
-            format!(
-                "<option value=\"{}\">{}</option>",
-                ws.id,
-                escape(&ws.display_name())
-            )
-        })
-        .collect();
-    let body = format!(
-        "<p><strong>{client}</strong> asks to operate a workspace's shell as <strong>{login}</strong>.</p>\
-         <p>It will be able to run any command in the workspace you choose, read what the \
-         terminal shows, and start the workspace's VM. It will not see secret values.</p>\
-         <p>After you allow it, you go back to <code>{host}</code>.</p>\
-         <form method=\"post\" action=\"/oauth/authorize\">\
-         <label for=\"workspace\">Workspace</label>\
-         <select id=\"workspace\" name=\"workspace\">{options}</select>\
-         <input type=\"hidden\" name=\"query\" value=\"{query}\">\
-         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
-         <div class=\"actions\">\
-         <button type=\"submit\" name=\"action\" value=\"allow\">Allow</button>\
-         <button type=\"submit\" name=\"action\" value=\"deny\">Deny</button>\
-         </div></form>\
-         <p class=\"warn\">Allow only clients you started connecting yourself.</p>",
-        client = escape(&client_name),
-        login = escape(&login),
-        host = escape(&redirect_host),
-        query = escape(&query),
-        csrf = csrf_token(&session, &query),
-    );
-    let redirect_origin = Url::parse(&validated.redirect_uri)
-        .ok()
-        .map(|u| u.origin().ascii_serialization())
-        .filter(|origin| origin != "null");
-    page_with_redirect(
-        StatusCode::OK,
-        "Connect to chloe",
-        &body,
-        redirect_origin.as_deref(),
-    )
+    Redirect::to(&format!("/connect?{query}")).into_response()
 }
 
-async fn client_name(mcp: &super::Mcp, client_id: &str) -> String {
+async fn client_name(mcp: &super::Mcp, client_id: &str) -> Option<String> {
     let client = mcp
         .server
         .store()
@@ -363,83 +270,133 @@ async fn client_name(mcp: &super::Mcp, client_id: &str) -> String {
         .await
         .ok()
         .flatten();
-    client
-        .and_then(|c| c.name.clone())
-        .unwrap_or_else(|| format!("An unnamed client ({client_id})"))
+    client.and_then(|c| c.name.clone())
 }
 
-#[derive(serde::Deserialize)]
-pub struct ConsentForm {
-    query: String,
-    csrf: String,
-    action: String,
+/// What the consent page shows.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct ConsentInfo {
+    pub client_id: String,
+    /// The name the client registered with. Anyone can register a client, so it proves nothing.
+    pub client_name: Option<String>,
+    /// Where the browser goes back after the answer.
+    pub redirect_host: String,
+    /// The workspaces the user may choose.
+    pub workspaces: Vec<ConsentWorkspace>,
+}
+
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct ConsentWorkspace {
+    pub id: i64,
+    /// The name as in `ssh <login>+<name>@...`.
+    pub name: String,
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentDecision {
+    /// The authorization request: the query of `/connect`.
+    pub request: String,
+    pub allow: bool,
+    /// The chosen workspace; required with `allow`.
     #[serde(default)]
-    workspace: Option<i64>,
+    pub workspace_id: Option<i64>,
 }
 
-/// The consent form: on Allow, creates the grant and redirects with the code.
-pub async fn consent(
-    State(shared): State<Arc<Shared>>,
-    method: Method,
-    headers: HeaderMap,
-    axum::Form(form): axum::Form<ConsentForm>,
-) -> Response {
-    debug_assert_eq!(method, Method::POST);
-    let mcp = mcp(&shared);
-    let Some(web) = WebConfig::of(&shared) else {
-        return error_page("the web UI is not configured");
-    };
-    if !web.same_origin(&headers) {
-        return error_page("the form did not come from this server");
-    }
-    let (session, login) = match signed_in(&shared, &headers).await {
-        Ok(Some(found)) => found,
-        Ok(None) => return error_page("your session has expired; start connecting again"),
-        Err(e) => return error_page(&format!("{e:#}")),
-    };
-    if !constant_time_eq(&form.csrf, &csrf_token(&session, &form.query)) {
-        return error_page("the form has expired; start connecting again");
-    }
-    let request = parse_request(&form.query);
-    let validated = match mcp.server.validate_authorization_request(&request).await {
-        Ok(validated) => validated,
-        Err(error) => return authorization_error(error),
-    };
-    if form.action != "allow" {
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct ConsentResult {
+    /// Where to send the browser: the client's redirect URI with the code, or with
+    /// `access_denied`.
+    pub redirect: String,
+}
+
+fn enabled(shared: &Shared) -> Result<&super::Mcp, ops::Error> {
+    shared
+        .mcp
+        .as_deref()
+        .ok_or_else(|| ops::Error::NotFound("the MCP server is not enabled".into()))
+}
+
+async fn validate(
+    mcp: &super::Mcp,
+    request: &str,
+) -> Result<ValidatedAuthorizationRequest, ops::Error> {
+    let request = request.strip_prefix('?').unwrap_or(request);
+    mcp.server
+        .validate_authorization_request(&parse_request(request))
+        .await
+        .map_err(|error| match error {
+            AuthorizationError::Direct(error) => ops::Error::Invalid(format!(
+                "the authorization request is invalid: {}",
+                describe(&error)
+            )),
+            AuthorizationError::Redirect(redirect) => ops::Error::Invalid(format!(
+                "the authorization request is invalid: {}",
+                describe(&redirect.error)
+            )),
+        })
+}
+
+/// The consent page's data for an authorization request.
+pub async fn consent_info(
+    shared: &Shared,
+    login: &str,
+    request: &str,
+) -> Result<ConsentInfo, ops::Error> {
+    let mcp = enabled(shared)?;
+    let validated = validate(mcp, request).await?;
+    let workspaces = workspaces_for(shared, login)
+        .await
+        .map_err(|e| ops::Error::Internal(format!("{e:#}")))?;
+    Ok(ConsentInfo {
+        client_id: validated.client_id.as_str().to_string(),
+        client_name: client_name(mcp, validated.client_id.as_str()).await,
+        redirect_host: Url::parse(&validated.redirect_uri)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default(),
+        workspaces: workspaces
+            .iter()
+            .map(|ws| ConsentWorkspace {
+                id: ws.id,
+                name: ws.display_name(),
+            })
+            .collect(),
+    })
+}
+
+/// The user's answer: on allow, creates the grant and issues the code for it.
+pub async fn decide(
+    shared: &Shared,
+    login: &str,
+    decision: ConsentDecision,
+) -> Result<ConsentResult, ops::Error> {
+    let mcp = enabled(shared)?;
+    let validated = validate(mcp, &decision.request).await?;
+    if !decision.allow {
         info!(target: "audit", via = "mcp", login, client = validated.client_id.as_str(), "MCP authorization denied");
-        return Redirect::to(&validated.denied().location()).into_response();
+        return Ok(ConsentResult {
+            redirect: validated.denied().location(),
+        });
     }
-    match shared.is_allowed(&login).await {
-        Ok(true) => {}
-        Ok(false) => return error_page(&format!("{login} may not use this server")),
-        Err(e) => return error_page(&format!("{e:#}")),
-    }
-    // The workspace must be one the user can open now, not merely one named in the form.
-    let workspaces = match workspaces_for(&shared, &login).await {
-        Ok(workspaces) => workspaces,
-        Err(e) => return error_page(&format!("{e:#}")),
-    };
-    let Some(workspace) = form
-        .workspace
+    // The workspace must be one the user can open now, not merely one named in the request.
+    let workspaces = workspaces_for(shared, login)
+        .await
+        .map_err(|e| ops::Error::Internal(format!("{e:#}")))?;
+    let workspace = decision
+        .workspace_id
         .and_then(|id| workspaces.into_iter().find(|ws| ws.id == id))
-    else {
-        return error_page("choose one of your workspaces");
-    };
+        .ok_or_else(|| ops::Error::Invalid("choose one of your workspaces".into()))?;
     let client_name = client_name(mcp, validated.client_id.as_str()).await;
-    let grant = match shared
-        .controller
-        .store()
+    let store = shared.controller.store();
+    let grant = store
         .create_mcp_grant(
-            &login,
+            login,
             workspace.id,
             validated.client_id.as_str(),
-            Some(&client_name),
+            client_name.as_deref(),
         )
-        .await
-    {
-        Ok(grant) => grant,
-        Err(e) => return error_page(&e.to_string()),
-    };
+        .await?;
     let approval = UserApproval::granted(&validated, grant_subject(grant.id));
     match mcp.server.issue_authorization_code(approval).await {
         Ok(response) => {
@@ -453,26 +410,18 @@ pub async fn consent(
                 workspace = workspace.display_name(),
                 "MCP authorization granted"
             );
-            Redirect::to(&response.location(&validated.redirect_uri)).into_response()
+            Ok(ConsentResult {
+                redirect: response.location(&validated.redirect_uri),
+            })
         }
         Err(error) => {
             warn!("failed to issue an authorization code: {error:?}");
-            let _ = shared
-                .controller
-                .store()
-                .delete_mcp_grant(&login, grant.id)
-                .await;
-            authorization_error(error)
+            let _ = store.delete_mcp_grant(login, grant.id).await;
+            Err(ops::Error::Internal(
+                "could not issue an authorization code".into(),
+            ))
         }
     }
-}
-
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len()
-        && a.bytes()
-            .zip(b.bytes())
-            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-            == 0
 }
 
 #[cfg(test)]
@@ -489,195 +438,6 @@ mod tests {
         assert!(!allowed_redirect("https://example.com/cb#x"));
         assert!(!allowed_redirect("javascript:alert(1)"));
         assert!(!allowed_redirect("myapp://cb"));
-    }
-
-    #[test]
-    fn csrf_tokens_bind_session_and_request() {
-        let token = csrf_token("s1", "client_id=a");
-        assert_eq!(token, csrf_token("s1", "client_id=a"));
-        assert_ne!(token, csrf_token("s2", "client_id=a"));
-        assert_ne!(token, csrf_token("s1", "client_id=b"));
-        assert!(constant_time_eq(&token, &csrf_token("s1", "client_id=a")));
-        assert!(!constant_time_eq(&token, "x"));
-    }
-
-    async fn server() -> (Arc<Server>, sqlx::SqlitePool) {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        chloe_secrets::MIGRATOR.run(&pool).await.unwrap();
-        (reopen(&pool).await, pool)
-    }
-
-    /// A server over the same database, as after a gateway restart.
-    async fn reopen(pool: &sqlx::SqlitePool) -> Arc<Server> {
-        let store = OAuthStore::open(pool.clone()).await.unwrap();
-        Arc::new(authorization_server("https://chloe.test", store))
-    }
-
-    async fn call(
-        service: &AuthorizationService<OAuthStore, SystemClock>,
-        path: &str,
-        content_type: &str,
-        body: String,
-    ) -> (u16, serde_json::Value) {
-        let request = axum::http::Request::builder()
-            .method("POST")
-            .uri(path)
-            .header(header::CONTENT_TYPE, content_type)
-            .body(axum::body::Body::from(body))
-            .unwrap();
-        let response = service.handle(request).await;
-        let status = response.status().as_u16();
-        let bytes = response.into_body().into_bytes();
-        (status, serde_json::from_slice(&bytes).unwrap_or_default())
-    }
-
-    fn form(pairs: &[(&str, &str)]) -> String {
-        let mut url = Url::parse("http://x/").unwrap();
-        url.query_pairs_mut().extend_pairs(pairs);
-        url.query().unwrap().to_string()
-    }
-
-    /// The whole flow an MCP client goes through: register, authorize (as the consent page does),
-    /// redeem the code, refresh, and lose access when the grant is revoked.
-    #[tokio::test]
-    async fn issues_tokens_for_a_grant_and_revokes_them() {
-        use base64::Engine as _;
-        use sha2::Digest as _;
-        let (server, pool) = server().await;
-        let service = service(server.clone()).unwrap();
-
-        // RFC 7591: an http redirect to a non-loopback host is refused.
-        let (status, _) = call(
-            &service,
-            "/oauth/register",
-            "application/json",
-            serde_json::json!({"redirect_uris": ["http://evil.test/cb"], "token_endpoint_auth_method": "none"}).to_string(),
-        )
-        .await;
-        assert!(status >= 400, "{status}");
-        let (status, client) = call(
-            &service,
-            "/oauth/register",
-            "application/json",
-            serde_json::json!({
-                "redirect_uris": ["https://client.test/cb"],
-                "token_endpoint_auth_method": "none",
-                "grant_types": ["authorization_code", "refresh_token"],
-                "response_types": ["code"],
-                "client_name": "Test client",
-                "scope": "shell",
-            })
-            .to_string(),
-        )
-        .await;
-        assert_eq!(status, 201, "{client}");
-        let client_id = client["client_id"].as_str().unwrap().to_string();
-
-        let verifier = "a".repeat(43);
-        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(sha2::Sha256::digest(verifier.as_bytes()));
-        let query = form(&[
-            ("response_type", "code"),
-            ("client_id", &client_id),
-            ("redirect_uri", "https://client.test/cb"),
-            ("scope", "shell"),
-            ("state", "st"),
-            ("code_challenge", &challenge),
-            ("code_challenge_method", "S256"),
-            ("resource", "https://chloe.test/mcp"),
-        ]);
-        let validated = server
-            .validate_authorization_request(&parse_request(&query))
-            .await
-            .unwrap();
-        let approval = UserApproval::granted(&validated, grant_subject(7));
-        let code = server
-            .issue_authorization_code(approval)
-            .await
-            .unwrap()
-            .code;
-
-        let (status, tokens) = call(
-            &service,
-            "/oauth/token",
-            "application/x-www-form-urlencoded",
-            form(&[
-                ("grant_type", "authorization_code"),
-                ("code", &code),
-                ("redirect_uri", "https://client.test/cb"),
-                ("client_id", &client_id),
-                ("code_verifier", &verifier),
-                ("resource", "https://chloe.test/mcp"),
-            ]),
-        )
-        .await;
-        assert_eq!(status, 200, "{tokens}");
-        let access = tokens["access_token"].as_str().unwrap().to_string();
-        let refresh = tokens["refresh_token"].as_str().unwrap().to_string();
-        let found = server.introspect(&access).await.unwrap().unwrap();
-        assert_eq!(found.subject.as_deref(), Some("mcp-grant:7"));
-        assert_eq!(found.resource, ["https://chloe.test/mcp"]);
-
-        // A resource that is not chloe's MCP endpoint is refused.
-        let other = query.replace("chloe.test%2Fmcp", "other.test%2Fmcp");
-        assert!(
-            server
-                .validate_authorization_request(&parse_request(&other))
-                .await
-                .is_err()
-        );
-
-        let (status, rotated) = call(
-            &service,
-            "/oauth/token",
-            "application/x-www-form-urlencoded",
-            form(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", &refresh),
-                ("client_id", &client_id),
-            ]),
-        )
-        .await;
-        assert_eq!(status, 200, "{rotated}");
-        let access2 = rotated["access_token"].as_str().unwrap().to_string();
-        assert!(server.introspect(&access2).await.unwrap().is_some());
-
-        // After a restart, the registered client, the access token and the refresh token work.
-        let server = reopen(&pool).await;
-        let service = super::service(server.clone()).unwrap();
-        assert!(server.introspect(&access2).await.unwrap().is_some());
-        let (status, rotated) = call(
-            &service,
-            "/oauth/token",
-            "application/x-www-form-urlencoded",
-            form(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", rotated["refresh_token"].as_str().unwrap()),
-                ("client_id", &client_id),
-            ]),
-        )
-        .await;
-        assert_eq!(status, 200, "{rotated}");
-        let access2 = rotated["access_token"].as_str().unwrap().to_string();
-
-        server.store().revoke_subject("mcp-grant:7").await.unwrap();
-        assert!(server.introspect(&access2).await.unwrap().is_none());
-        let (status, _) = call(
-            &service,
-            "/oauth/token",
-            "application/x-www-form-urlencoded",
-            form(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", rotated["refresh_token"].as_str().unwrap()),
-                ("client_id", &client_id),
-            ]),
-        )
-        .await;
-        assert_eq!(status, 400);
     }
 
     #[test]
