@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.2](https://github.com/f0reachARR/chloe/compare/v0.6.1...v0.6.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **gateway:** give MCP clients that register without a scope the shell scope ([#26](https://github.com/f0reachARR/chloe/issues/26)) ([8ec413b](https://github.com/f0reachARR/chloe/commit/8ec413b35b22c968a34b7500540e784e1abf66cb))
+
 ## [0.6.1](https://github.com/f0reachARR/chloe/compare/v0.6.0...v0.6.1) (2026-12-06)
 
 
