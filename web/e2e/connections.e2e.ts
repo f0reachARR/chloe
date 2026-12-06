@@ -39,18 +39,21 @@ test('allows a chat AI for one workspace and revokes it', async ({ page }, testI
   await page.goto(`/oauth/authorize?${query.toString()}`);
   await expect(page.getByText(name)).toBeVisible();
   await page.getByLabel('Workspace').selectOption({ label: 'acme/proj' });
-  // The consent page's CSP must let the form's answer redirect to the client.
+  // The consent page's CSP must let the form's answer redirect to the client: a blocked
+  // redirect never sends the request.
   const callback = page.waitForRequest((request) => request.url().startsWith(redirectUri));
   await page.getByRole('button', { name: 'Allow' }).click();
   const url = new URL((await callback).url());
   expect(url.searchParams.get('code')).toBeTruthy();
   expect(url.searchParams.get('state')).toBe('e2e');
 
-  await page.goto('/connections');
-  const card = page.getByLabel(`Connection ${name}`);
+  // A new page: this one is still failing to load the client's callback.
+  const connections = await page.context().newPage();
+  await connections.goto('/connections');
+  const card = connections.getByLabel(`Connection ${name}`);
   await expect(card).toBeVisible();
   await expect(card.getByText('acme/proj')).toBeVisible();
   await card.getByRole('button', { name: `Revoke ${name}` }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Revoke' }).click();
+  await connections.getByRole('dialog').getByRole('button', { name: 'Revoke' }).click();
   await expect(card).toBeHidden();
 });

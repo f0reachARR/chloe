@@ -69,7 +69,7 @@ def main():
             return
         result = response["result"]
         if result.get("resultType") == "task":
-            task_id = result["task"]["taskId"]
+            task_id = result["taskId"]  # the task is flattened into the result
             request_id = 3
             while True:
                 time.sleep(1)
