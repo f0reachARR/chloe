@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.3](https://github.com/f0reachARR/chloe/compare/v0.6.2...v0.6.3) (2026-12-06)
+
+
+### Bug Fixes
+
+* **gateway:** send no SSE priming event on /mcp, which Gemini cannot parse ([#28](https://github.com/f0reachARR/chloe/issues/28)) ([4e8b41f](https://github.com/f0reachARR/chloe/commit/4e8b41f0d99e409ab1594364c3e3c0fa495c93e7))
+
 ## [0.6.2](https://github.com/f0reachARR/chloe/compare/v0.6.1...v0.6.2) (2026-12-06)
 
 
