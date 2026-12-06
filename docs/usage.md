@@ -524,9 +524,9 @@ ssh chloe@chloe.example.com chloe ws unpublish acme/web 5173
 
 ## Operate a workspace from a chat AI (MCP)
 
-When the gateway has `[api] public_url` set, it serves an MCP server at `<public_url>/mcp` that chat AIs (claude.ai, ChatGPT, Claude Desktop, and other MCP clients) use to run commands in a workspace.
+When the operator enables it (`[api] mcp = true`, see [Configuration](configuration.md#api)), the gateway serves an MCP server at `<public_url>/mcp` that chat AIs (claude.ai, ChatGPT, Claude Desktop, and other MCP clients) use to run commands in a workspace.
 Add `https://chloe.example.com/mcp` as a custom connector (remote MCP server) in the client.
-The client registers itself and sends you to chloe to sign in (OAuth): sign in to the web UI, choose **one workspace**, and click Allow.
+The client registers itself and sends you to chloe (OAuth): sign in to the web UI if you have not, choose **one workspace** on the consent page, and click Allow.
 The connection can then operate only that workspace; to use another one, add the connector again and choose it.
 
 The tools:

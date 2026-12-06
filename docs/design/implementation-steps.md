@@ -1316,13 +1316,14 @@ VM の中のエージェント（Claude Code、Codex）をチャットから動�
 
 ### 結果（2026-12-06）
 
-`images/guest/dev/test-all.sh mcp`（新しい `mcp-test.sh`、36 項目）と `web`（41 項目）がすべて通った。smoke（27 項目）と mvp（268 項目）も通った。
-Rust のテストは `chloe-guest-agent` が 24 本、`chloe-controller` が 66 本、`chloe-gateway` が 77 本、Vitest は 71 本が通った。
+`images/guest/dev/test-all.sh mcp`（新しい `mcp-test.sh`、38 項目）と `web`（41 項目）がすべて通った。smoke（27 項目）と mvp（268 項目）も通った。
+Rust のテストは `chloe-guest-agent` が 24 本、`chloe-controller` が 66 本、`chloe-gateway` が 77 本、Vitest は 72 本が通った。
 web を smoke、mvp と並べて回すと、ほかの確認が Docker のネットワークを作ったときに Chromium が `ERR_NETWORK_CHANGED` で読み込みを落とすことがあった。web は単独で回す。
 
 - **認可サーバーの保存**：oauth-as の `MemoryStorage` を中身にして包む `OAuthStore`（`chloe-controller` の `mcp.rs`）を書いた。トークンは SHA-256 に置き換えてから中身と SQLite に渡し、読むときに差し出されたトークンを記録に戻す。変える操作は一つずつ順に行い、終わったら SQLite に書き写す。起動したときにクライアントと期限内のトークンを読み戻す。認可コード、デバイスの許可、取り消しの記録（barrier）はメモリにだけ置く（数分で切れ、再起動をまたいで進む発行はない）。crate の適合テスト（`check_storage`）が通る。
 - **認可の入口は chloe が持つ**：oauth-as の HTTP サービスの `/authorize` は、同意の前に subject を決める作りなので、ワークスペースを選んでから許可を作る流れに合わない。`/oauth/authorize` は chloe が受け、`validate_authorization_request` と `issue_authorization_code(UserApproval::granted(.., "mcp-grant:<ID>"))` を呼ぶ。登録、トークン、取り消し、メタデータは crate のサービスに任せる。
-- **同意の画面はゲートウェイが出す HTML にした**：決めたことでは Web の画面（React）の手順に入れていたが、認可の流れを一か所に置くため、ゲートウェイが CSP と `X-Frame-Options: DENY` を付けた HTML を出す。CSRF は、セッションの値と認可の要求の文字列から作るハッシュで、要求ごとに違う。送り先は `Origin` でも確かめる。ログインしていなければ、要求を cookie（`chloe_mcp_return`）に覚えて `/login` へ送り、ログインのあと `/api/auth/continue` から戻す。
+- **同意の画面は Web の画面（React）に置く**（利用者が決めた、2026-12-06）：一度はゲートウェイが出す HTML にしたが、Web の画面に移した。`/oauth/authorize` は要求を確かめ、ログインしていれば同じ要求を付けて `/connect` へ送る。ログインしていなければ、要求を cookie（`chloe_mcp_return`）に覚えて `/login` へ送り、ログインのあと `/api/auth/continue` から戻す。画面は `GET /api/v1/mcp-consent?request=` で中身を読み、`POST /api/v1/mcp-consent` で答えて、返ってきた `redirect` へ移る。この二つは Web の画面のセッションだけが使え、API トークンは断る。cookie での POST は今の API と同じく `Origin` で確かめるので、CSRF のトークンは持たない。
+- **MCP サーバーは設定で有効にする**（利用者が決めた、2026-12-06）：`[api] mcp = true` のときだけ、`/mcp` と OAuth の経路を出す。既定はオフである。`public_url` が要る。誰でも登録できる DCR を、更新しただけで公開しないためである。
 - **DCR の方針**：戻り先がすべて `https`、またはループバックの `http` のクライアントだけを登録する。
 - **ツールの名前**：`session_list` は `status` に含めた。`exec` が待ちきれなかったジョブを追うため、`exec_status` と `exec_kill` を足した。
 - **rmcp の Host の検査**：`StreamableHttpService` は既定でループバックの `Host` しか受けないので、`public_url` のホストを `allowed_hosts` に入れる。
@@ -1330,7 +1331,6 @@ web を smoke、mvp と並べて回すと、ほかの確認が Docker のネッ�
 - **見直しで直したこと**：
   - 許可の ID を `AUTOINCREMENT` にした。ワークスペースを消すと許可は消えるが、トークンは残る。ID を使い回すと、残ったトークンが別の人の許可として通ってしまうためである。トークンの `client_id` と許可の `client_id` が同じことも確かめる。
   - Task は、作った許可からだけ読める、または取り消せるようにした（`TaskManager` はゲートウェイ全体で一つのため）。
-  - 同意の画面の CSP の `form-action` に戻り先のオリジンを足した。ブラウザはフォームを送ったあとのリダイレクトにも `form-action` を当てる。
   - VM が止まっていれば、セッションとジョブのツールは VM を起動せずに答える。
   - OAuth の記録が読めなくても、ゲートウェイは MCP だけを無効にして起動する。
 - **テストで確かめたこと**：

@@ -92,6 +92,8 @@ An owner (`{owner}`, `owner=`) is an organization (`acme`) or a team (`acme/dev`
 | `DELETE /api/v1/tokens/{id}` | Revoke a token |
 | `GET /api/v1/mcp-grants` | Chat AIs you allowed to operate a workspace through the MCP server ([Usage](usage.md#operate-a-workspace-from-a-chat-ai-mcp)) |
 | `DELETE /api/v1/mcp-grants/{id}` | Revoke such an access and its tokens |
+| `GET /api/v1/mcp-consent?request=` | What the consent page shows for an MCP client's authorization request (web UI sessions only) |
+| `POST /api/v1/mcp-consent` | Allow (for one workspace) or deny the request; returns where to send the browser (web UI sessions only) |
 | `GET /api/v1/asks[?all=true]` | Asks from agents in workspaces you can access (only those awaiting an answer unless `all=true`) |
 | `GET /api/v1/asks/{id}` | An ask |
 | `POST /api/v1/asks/{id}/answer` | Answer an ask |
@@ -343,8 +345,9 @@ If you are not logged in to the web UI, you are sent back to the port you tried 
 
 ### MCP server for chat AIs
 
+These exist only with `[api] mcp = true`.
 `/mcp` is not part of the admin API: it takes only OAuth access tokens issued to MCP clients, never API tokens or web UI sessions.
-The OAuth endpoints are `/.well-known/oauth-protected-resource/mcp` (RFC 9728), `/.well-known/oauth-authorization-server` (RFC 8414), `/oauth/register` (RFC 7591 dynamic client registration; redirect URIs must be `https` or loopback `http`), `/oauth/authorize` (signs in through the web UI and asks the user for a workspace), `/oauth/token` (authorization code with PKCE `S256`, and refresh tokens that rotate on every use), and `/oauth/revoke`.
+The OAuth endpoints are `/.well-known/oauth-protected-resource/mcp` (RFC 9728), `/.well-known/oauth-authorization-server` (RFC 8414), `/oauth/register` (RFC 7591 dynamic client registration; redirect URIs must be `https` or loopback `http`), `/oauth/authorize` (validates the request, signs the user in, and sends them to the web UI's consent page `/connect`), `/oauth/token` (authorization code with PKCE `S256`, and refresh tokens that rotate on every use), and `/oauth/revoke`.
 The database keeps only hashes of access and refresh tokens.
 
 ### Tokens
