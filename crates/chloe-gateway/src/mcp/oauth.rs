@@ -116,9 +116,59 @@ fn mcp(shared: &Shared) -> &super::Mcp {
 
 /// oauth-as's endpoints: metadata, registration, token, revocation, introspection.
 pub async fn protocol(State(shared): State<Arc<Shared>>, request: Request) -> Response {
+    let request = if request.method() == axum::http::Method::POST
+        && request.uri().path() == "/oauth/register"
+    {
+        match with_default_scope(request).await {
+            Ok(request) => request,
+            Err(status) => return status.into_response(),
+        }
+    } else {
+        request
+    };
     let response = mcp(&shared).service.handle(request).await;
     let (parts, body) = response.into_parts();
     Response::from_parts(parts, axum::body::Body::from(body.into_bytes()))
+}
+
+/// The largest registration request body read.
+const REGISTRATION_BODY_LIMIT: usize = 64 * 1024;
+
+/// oauth-as makes a registration's `scope` the most the client may ever request, and a
+/// registration without one may request nothing. Clients such as ChatGPT register without a
+/// `scope` and then ask for `shell` (from `scopes_supported`), so a registration that names no
+/// scope gets [`SCOPE`], the only one there is.
+async fn with_default_scope(request: Request) -> Result<Request, StatusCode> {
+    let (mut parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, REGISTRATION_BODY_LIMIT)
+        .await
+        .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+    let bytes = match default_registration_scope(&bytes) {
+        Some(rewritten) => {
+            parts.headers.remove(header::CONTENT_LENGTH);
+            rewritten.into()
+        }
+        None => bytes,
+    };
+    Ok(Request::from_parts(parts, axum::body::Body::from(bytes)))
+}
+
+/// The registration body with `scope` set to [`SCOPE`] if it names none; `None` to pass it on
+/// unchanged (including a body that is not a JSON object, which oauth-as refuses itself).
+fn default_registration_scope(body: &[u8]) -> Option<Vec<u8>> {
+    let serde_json::Value::Object(mut metadata) = serde_json::from_slice(body).ok()? else {
+        return None;
+    };
+    let named = match metadata.get("scope") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::String(s)) => !s.trim().is_empty(),
+        Some(_) => true,
+    };
+    if named {
+        return None;
+    }
+    metadata.insert("scope".into(), SCOPE.into());
+    serde_json::to_vec(&metadata).ok()
 }
 
 /// RFC 9728: where clients get tokens for `/mcp`.
@@ -438,6 +488,25 @@ mod tests {
         assert!(!allowed_redirect("https://example.com/cb#x"));
         assert!(!allowed_redirect("javascript:alert(1)"));
         assert!(!allowed_redirect("myapp://cb"));
+    }
+
+    #[test]
+    fn registration_without_scope_gets_shell() {
+        let scope_of = |body: &str| -> Option<serde_json::Value> {
+            let rewritten = default_registration_scope(body.as_bytes())?;
+            let value: serde_json::Value = serde_json::from_slice(&rewritten).unwrap();
+            Some(value["scope"].clone())
+        };
+        assert_eq!(
+            scope_of(r#"{"redirect_uris":["https://chatgpt.com/cb"]}"#),
+            Some("shell".into())
+        );
+        assert_eq!(scope_of(r#"{"scope":""}"#), Some("shell".into()));
+        assert_eq!(scope_of(r#"{"scope":null}"#), Some("shell".into()));
+        assert_eq!(scope_of(r#"{"scope":"shell"}"#), None);
+        assert_eq!(scope_of(r#"{"scope":"admin"}"#), None);
+        assert_eq!(scope_of("not json"), None);
+        assert_eq!(scope_of("[]"), None);
     }
 
     #[test]
