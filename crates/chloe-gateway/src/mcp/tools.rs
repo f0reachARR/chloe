@@ -83,14 +83,35 @@ pub fn router(shared: Arc<Shared>) -> Router {
         }
     }
     let factory_shared = shared.clone();
-    let service = StreamableHttpService::new(
-        move || Ok(ShellServer::new(factory_shared.clone())),
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default().with_allowed_hosts(hosts),
-    );
+    let service = streamable_service(move || Ok(ShellServer::new(factory_shared.clone())), hosts);
     Router::new()
         .route_service("/mcp", service)
         .layer(middleware::from_fn_with_state(shared, authenticate))
+}
+
+/// The Streamable HTTP transport for `/mcp`.
+///
+/// It sends no SSE priming event (an empty `data:` with `retry:`): Gemini's connector fails to
+/// parse one. The session manager primes request-wise streams (everything after `initialize`)
+/// from its own setting, so both have to be off
+/// (<https://github.com/modelcontextprotocol/rust-sdk/issues/1492>).
+fn streamable_service<S, F>(
+    factory: F,
+    hosts: Vec<String>,
+) -> StreamableHttpService<S, LocalSessionManager>
+where
+    S: ServerHandler + Send + 'static,
+    F: Fn() -> Result<S, std::io::Error> + Send + Sync + 'static,
+{
+    let mut sessions = LocalSessionManager::default();
+    sessions.session_config.sse_retry = None;
+    StreamableHttpService::new(
+        factory,
+        Arc::new(sessions),
+        StreamableHttpServerConfig::default()
+            .with_allowed_hosts(hosts)
+            .with_sse_retry(None),
+    )
 }
 
 fn challenge(shared: &Shared, error: Option<&str>) -> Response {
@@ -1008,6 +1029,77 @@ mod tests {
         assert_eq!(key_bytes("up"), Some(b"\x1b[A".to_vec()));
         assert_eq!(key_bytes("ctrl+1"), None);
         assert_eq!(key_bytes("hyper"), None);
+    }
+
+    struct Bare;
+
+    impl ServerHandler for Bare {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        }
+    }
+
+    /// Gemini's connector cannot parse an SSE priming event, on `initialize` or after it.
+    #[tokio::test]
+    async fn streams_carry_no_priming_event() {
+        let app = Router::new().route_service(
+            "/mcp",
+            streamable_service(|| Ok(Bare), vec!["127.0.0.1".into()]),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = reqwest::Client::new();
+        let post = |body: serde_json::Value, session: Option<&str>| {
+            let mut request = client
+                .post(&url)
+                .header(header::ACCEPT, "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", "2025-11-25")
+                .json(&body);
+            if let Some(session) = session {
+                request = request.header("Mcp-Session-Id", session);
+            }
+            request.send()
+        };
+
+        let initialize = post(
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"},
+                },
+            }),
+            None,
+        )
+        .await
+        .unwrap();
+        let session = initialize.headers()["mcp-session-id"]
+            .to_str()
+            .unwrap()
+            .to_string();
+        let body = initialize.text().await.unwrap();
+        assert!(body.starts_with("data: {"), "{body:?}");
+        assert!(!body.contains("retry:"), "{body:?}");
+
+        let initialized = post(
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            Some(&session),
+        )
+        .await
+        .unwrap();
+        assert!(initialized.status().is_success());
+
+        let list = post(
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            Some(&session),
+        )
+        .await
+        .unwrap();
+        let body = list.text().await.unwrap();
+        assert!(body.starts_with("data: {"), "{body:?}");
+        assert!(!body.contains("retry:"), "{body:?}");
     }
 
     #[test]
