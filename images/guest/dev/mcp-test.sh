@@ -2,7 +2,7 @@
 # The MCP server for chat AIs (stage 29), against a real gateway and workspace VM: an MCP client
 # registers, the user allows it on the consent page for one workspace, and the client runs a
 # command, drives a persistent shell session (busy while a command runs, exit code from OSC 133),
-# and loses access when the user revokes it.
+# reads and writes files, publishes a port, and loses access when the user revokes it.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -45,6 +45,7 @@ allowed_users = ["alice"]
 [api]
 listen = "127.0.0.1:$api_port"
 public_url = "$base"
+proxy_url = "http://preview.localhost:$api_port"
 mcp = true
 
 [runner]
@@ -141,6 +142,18 @@ check close-hold "closed session hold" mcp session_close '{"session": "hold"}'
 wait_until 15 bash -c "$(declare -f mcp sleepers no_sleepers); here=$here base=$base token=$token; no_sleepers" || true
 check close-ends-commands "none left" sleepers
 check exec-timeout "stopped after the timeout" mcp exec '{"command": "sleep 60", "timeout_secs": 2}'
+
+section "files and ports"
+# A relative path is under /workspace; missing directories are made, and the file is the user's.
+check file-write "wrote 14 bytes to notes/a.txt" mcp file_write '{"path": "notes/a.txt", "content": "one\ntwo\nthree\n"}'
+check file-owner "user /workspace/notes/a.txt" mcp exec '{"command": "stat -c \"%U %n\" /workspace/notes/a.txt"}'
+check file-read "lines 2-2; more lines follow, pass offset 3" mcp file_read '{"path": "/workspace/notes/a.txt", "offset": 2, "limit": 1}'
+check file-missing "No such file" mcp file_read '{"path": "nope.txt"}'
+check file-fifo "not a regular file" bash -c "$(declare -f mcp); here=$here base=$base token=$token; mcp exec '{\"command\": \"mkfifo /workspace/fifo\"}' >/dev/null; mcp file_read '{\"path\": \"fifo\"}'"
+check file-byte-cap "more lines follow" bash -c "$(declare -f mcp); here=$here base=$base token=$token; mcp exec '{\"command\": \"seq 1 100000 > /workspace/big.txt\"}' >/dev/null; mcp file_read '{\"path\": \"big.txt\", \"limit\": 200000}'"
+check port-publish "published port 5173 (http): http://" mcp port_publish '{"port": 5173}'
+check port-list ".preview.localhost:$api_port/" mcp port_list
+check port-unpublish "unpublished port 5173" mcp port_unpublish '{"port": 5173}'
 
 section "tasks"
 check ws-stop "stopped" as alice chloe ws stop shell
