@@ -90,6 +90,8 @@ An owner (`{owner}`, `owner=`) is an organization (`acme`) or a team (`acme/dev`
 | `GET /api/v1/tokens` | Your tokens (without their values) |
 | `POST /api/v1/tokens` | Create a token |
 | `DELETE /api/v1/tokens/{id}` | Revoke a token |
+| `GET /api/v1/mcp-grants` | Chat AIs you allowed to operate a workspace through the MCP server ([Usage](usage.md#operate-a-workspace-from-a-chat-ai-mcp)) |
+| `DELETE /api/v1/mcp-grants/{id}` | Revoke such an access and its tokens |
 | `GET /api/v1/asks[?all=true]` | Asks from agents in workspaces you can access (only those awaiting an answer unless `all=true`) |
 | `GET /api/v1/asks/{id}` | An ask |
 | `POST /api/v1/asks/{id}/answer` | Answer an ask |
@@ -338,6 +340,12 @@ When you open it in a browser, the proxy host redirects to the web UI's `/api/au
 The proxy host exchanges the code for a cookie (`chloe_proxy`) scoped to that host only.
 This cookie is bound to the web UI session and stops working when you log out or run `chloe web revoke`.
 If you are not logged in to the web UI, you are sent back to the port you tried to open after logging in (`/api/auth/continue`).
+
+### MCP server for chat AIs
+
+`/mcp` is not part of the admin API: it takes only OAuth access tokens issued to MCP clients, never API tokens or web UI sessions.
+The OAuth endpoints are `/.well-known/oauth-protected-resource/mcp` (RFC 9728), `/.well-known/oauth-authorization-server` (RFC 8414), `/oauth/register` (RFC 7591 dynamic client registration; redirect URIs must be `https` or loopback `http`), `/oauth/authorize` (signs in through the web UI and asks the user for a workspace), `/oauth/token` (authorization code with PKCE `S256`, and refresh tokens that rotate on every use), and `/oauth/revoke`.
+The database keeps only hashes of access and refresh tokens.
 
 ### Tokens
 

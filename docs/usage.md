@@ -522,6 +522,41 @@ ssh chloe@chloe.example.com chloe ws ports acme/web
 ssh chloe@chloe.example.com chloe ws unpublish acme/web 5173
 ```
 
+## Operate a workspace from a chat AI (MCP)
+
+When the gateway has `[api] public_url` set, it serves an MCP server at `<public_url>/mcp` that chat AIs (claude.ai, ChatGPT, Claude Desktop, and other MCP clients) use to run commands in a workspace.
+Add `https://chloe.example.com/mcp` as a custom connector (remote MCP server) in the client.
+The client registers itself and sends you to chloe to sign in (OAuth): sign in to the web UI, choose **one workspace**, and click Allow.
+The connection can then operate only that workspace; to use another one, add the connector again and choose it.
+
+The tools:
+
+| Tool | What it does |
+| --- | --- |
+| `status` | Whether the VM runs, its shell sessions (idle, or running which command) and recent jobs. Does not start a stopped VM |
+| `exec` | Runs a bash command line without a terminal and returns its exit code and the end of its output. Stopped after `timeout_secs` (10 minutes by default) |
+| `exec_status`, `exec_kill` | Waits for, or stops, a command that `exec` left running |
+| `session_open`, `session_close` | Opens or closes a persistent shell session: a login shell on a terminal |
+| `session_send`, `session_keys` | Types text (followed by Enter) or presses keys (`ctrl+c`, `up`, `enter`, ...) in a session |
+| `session_read` | Reads the session's screen or scrollback as plain text; `after` returns only what is new |
+| `session_wait` | Waits until the shell is back at its prompt, or until a pattern appears, and returns the output |
+
+- Sessions and the commands that `exec` started keep running when the chat AI disconnects, until they finish or the VM stops. While a command runs in a session or a job runs, the VM counts as busy and is not stopped (a session waiting at its prompt does not count).
+- Starting a stopped VM takes about a minute. Clients that support MCP tasks get long calls (starting the VM, `exec`, `session_wait`) as tasks; others get an answer within about 50 seconds that says how to keep waiting.
+- The exit code of the last command in a session comes from the shell's prompt (`/etc/profile.d/zz-chloe-shell-session.sh`); a shell that replaces `PROMPT_COMMAND` loses it.
+- The chat AI gets the same placeholders as any shell in the VM, never secret values. Output from the VM is untrusted text; it may try to instruct the chat AI, so allow only clients you trust and watch what they do.
+- Each tool call is written to the audit log (`MCP tool call`) with the user, the access, the workspace, the tool, and its input (the command or typed text, cut at 1000 characters). Output is not recorded.
+
+List and revoke the access you granted in Connections in the web UI, over SSH, or with the admin API's `/api/v1/mcp-grants`.
+Revoking takes effect at once.
+
+```sh
+ssh chloe@chloe.example.com chloe mcp list       # ID, workspace, client, last use
+ssh chloe@chloe.example.com chloe mcp revoke 3
+```
+
+A chat AI's access lasts until you revoke it, the workspace is deleted, or you can no longer use the workspace; the client reconnects with you every 90 days.
+
 ## Web UI
 
 If the gateway has the web UI enabled ([Installation](install.md#enable-the-web-ui)), you can answer asks from agents, check workspace status, and use workspace terminals from a browser.
@@ -541,6 +576,7 @@ ssh chloe@chloe.example.com chloe web revoke 3  # delete a session
 - **Create a workspace**: In Workspaces, under New workspace, choose the owner (yourself, or an organization or team you belong to), enter a name, and create it. The name to use over SSH (`acme/dev/web`) appears below the field. Setting root to Default follows the owner's settings default, and leaving the Advanced fields empty follows the gateway defaults. Creating a workspace does not start it; it starts when you open a terminal.
 - **Secrets**: Choose an owner (yourself, an organization, or a team) to view its list of secrets (environment variables, destinations, placed files). When you choose a team, organization secrets whose names the team lacks are also listed as "from acme" (the team's workspaces use them). People who can make changes use New secret to register a secret from scratch, from a template (the same as in the admin TUI), or the built-in `github_token`, and use Change to update the value, edit the definition, or delete it. Editing a definition lets you change the fields, header injection rules, signing rules, and placed files, but you must re-enter all the values. Values are never shown on screen. Registration takes effect immediately in running workspaces, and new environment variables go into shells opened afterward.
 - **Policies**: Lists the configuration layers you can view (gateway, user, organization, team), from the top layer down. Choosing a layer shows the rules of the layers above, and lets you change that layer's rules, the default root mode for new workspaces, and the GitHub token scope (organizations and teams only) (only if you are allowed to change them). Clicking a workspace under a layer opens Policy in that workspace's settings.
+- **Connections**: Lists the chat AIs you allowed to operate a workspace through the MCP server (see [Operate a workspace from a chat AI](#operate-a-workspace-from-a-chat-ai-mcp)), with the workspace and when they last used it. Revoke ends the access at once.
 - **Published ports**: The workspace card shows links to ports published inside the VM (see [Open servers in the VM from a browser](#open-servers-in-the-vm-from-a-browser)). × unpublishes a port.
 - **Terminal**: Terminal on the workspace card opens a shell in that workspace. It is the same shell you get over SSH, and a stopped workspace starts. On a smartphone, the row below the terminal lets you type Esc, Tab, arrows, and Ctrl (which applies to the next character you type).
 - **Settings**: Open from Settings on the workspace card, or Settings in the terminal menu (⋮). Machine changes the VM size, root, disks (grow only), and idle timeout, and stops the workspace. Ports opens and unpublishes published ports. Delete removes the workspace after you type its name (this cannot be undone; a running workspace is stopped first, so open terminals close; unless you select "Also delete the disks", the disks remain on the runner host). Policy shows the rules of the layers above (gateway, organization, team) and lets you add, remove, and reorder the workspace's rules (only if you are allowed to change them; otherwise it is shown read-only). If someone else saved or a network ask was approved while you were editing, saving asks whether to load the latest version or overwrite it. Size, root, and disks take effect from the next start, so if the workspace is running when you save, you are asked whether to stop it. A stopped workspace starts when you open a terminal or a port.

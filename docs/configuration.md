@@ -241,6 +241,8 @@ The control plane's certificate is reissued by the CA on every start (its key is
 
 `public_url` is used for the GitHub login callback URL and to check the `Origin` of requests made with a web UI session.
 If it is `https://`, cookies get the `Secure` attribute.
+It also turns on the MCP server for chat AIs at `<public_url>/mcp` and its OAuth authorization server, whose issuer is `public_url` ([Usage](usage.md#operate-a-workspace-from-a-chat-ai-mcp)).
+Chat AIs such as claude.ai connect from the internet, so `public_url` must be reachable from them over HTTPS to use it.
 
 The `proxy_url` domain needs wildcard DNS (`*.preview.example.com`) and a certificate ([Installation](install.md#open-servers-running-in-the-vm)).
 Agents can rewrite pages served from the VM, so we recommend using a different registrable domain than `public_url` (e.g. `chloe.example.com` and `chloe-preview.example.net`).

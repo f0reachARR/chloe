@@ -35,6 +35,7 @@ The order of implementation and the outcome of each stage are recorded in the [d
 - **Web UI**: From a browser (including phones, and as a PWA) you can answer asks from agents, see whether an agent is busy in a workspace, and open a terminal in the workspace (the same shell as SSH). Sign in with GitHub or with a URL issued by `chloe web login` over SSH.
 - **Open servers running in the VM**: An HTTP(S) server published inside the VM with `chloe-ask port publish 5173` is reachable from a browser at a random per-port host name (`k3x7q2m5vbtd.preview.example.com`). Only workspace members can open it; login goes through the web UI, and chloe's credentials are never passed to the VM.
 - **Asks from agents**: Agents in the VM use `chloe-ask` (a CLI and an MCP server) to ask a human for permission to reach a blocked destination, or to ask a question, and then wait for the answer. Humans answer from the web UI, the admin TUI, `chloe inbox`, or the admin API. Even when an agent runs unattended, it keeps running while it waits.
+- **Chat AIs (MCP)**: Chat AIs such as claude.ai connect to `<public_url>/mcp` to run commands and drive persistent shell sessions in one workspace. Access goes through OAuth: the user signs in, chooses the workspace, and can revoke the access at any time.
 - **Audit**: Logins, sessions, port forwarding, admin operations, and secret lookups are logged as JSON Lines. For HTTP traffic, only metadata is recorded, per workspace; users can view it with `chloe ws log` or in the admin TUI.
 
 ## Architecture

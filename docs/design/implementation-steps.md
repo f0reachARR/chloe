@@ -1314,6 +1314,20 @@ VM の中のエージェント（Claude Code、Codex）をチャットから動�
 - **ジョブ**：自分のプロセスグループで動かす。時間切れでは SIGTERM、5 秒後に SIGKILL を送る。bash が終わったあとは、バックグラウンドに残ったプロセスが出力のパイプを持っていても、0.5 秒で読むのをやめて終わったことにする。一覧（`List`）には出力の中身を入れず、大きさだけを返す（答えのフレームの上限 1 MiB に収めるため）。
 - **終了コード**：`/etc/profile.d/zz-chloe-shell-session.sh` が、セッションのシェル（`CHLOE_SHELL_SESSION=1`）でだけ、プロンプトの前に OSC 133 の `D;<終了コード>` を出す。
 
+### 結果（2026-12-06）
+
+`images/guest/dev/test-all.sh mcp`（新しい `mcp-test.sh`、26 項目）がすべて通った。
+Rust のテストは `chloe-guest-agent` が 24 本、`chloe-controller` が 65 本、`chloe-gateway` が 77 本、Vitest は 71 本が通った。
+
+- **認可サーバーの保存**：oauth-as の `MemoryStorage` を中身にして包む `OAuthStore`（`chloe-controller` の `mcp.rs`）を書いた。トークンは SHA-256 に置き換えてから中身と SQLite に渡し、読むときに差し出されたトークンを記録に戻す。変える操作は一つずつ順に行い、終わったら SQLite に書き写す。起動したときにクライアントと期限内のトークンを読み戻す。認可コード、デバイスの許可、取り消しの記録（barrier）はメモリにだけ置く（数分で切れ、再起動をまたいで進む発行はない）。crate の適合テスト（`check_storage`）が通る。
+- **認可の入口は chloe が持つ**：oauth-as の HTTP サービスの `/authorize` は、同意の前に subject を決める作りなので、ワークスペースを選んでから許可を作る流れに合わない。`/oauth/authorize` は chloe が受け、`validate_authorization_request` と `issue_authorization_code(UserApproval::granted(.., "mcp-grant:<ID>"))` を呼ぶ。登録、トークン、取り消し、メタデータは crate のサービスに任せる。
+- **同意の画面はゲートウェイが出す HTML にした**：決めたことでは Web の画面（React）の手順に入れていたが、認可の流れを一か所に置くため、ゲートウェイが CSP と `X-Frame-Options: DENY` を付けた HTML を出す。CSRF は、セッションの値と認可の要求の文字列から作るハッシュで、要求ごとに違う。送り先は `Origin` でも確かめる。ログインしていなければ、要求を cookie（`chloe_mcp_return`）に覚えて `/login` へ送り、ログインのあと `/api/auth/continue` から戻す。
+- **DCR の方針**：戻り先がすべて `https`、またはループバックの `http` のクライアントだけを登録する。
+- **ツールの名前**：`session_list` は `status` に含めた。`exec` が待ちきれなかったジョブを追うため、`exec_status` と `exec_kill` を足した。
+- **rmcp の Host の検査**：`StreamableHttpService` は既定でループバックの `Host` しか受けないので、`public_url` のホストを `allowed_hosts` に入れる。
+- **許可の一覧と取り消し**：`/api/v1/mcp-grants`、`chloe mcp list/revoke`、Web の画面の Connections。取り消すと許可を消し、その subject のトークンの family を取り消す。許可がなければトークンは断るので、取り消しはすぐ効く。
+- **確かめていないこと**：本物のチャットの AI（claude.ai など）からの接続と Tasks（VM のテストのクライアントは Tasks を申告しない）。Connections の画面の E2E（Vitest だけ）。ゲートウェイの再起動をまたいでリフレッシュトークンが使えること（Rust のテストで、保存と読み戻しだけを確かめた）。
+
 ## 段階 18 以降の進め方
 
 段階 18 以降は、各段階に入るときに、この文書に手順を書き足してから実装する。
