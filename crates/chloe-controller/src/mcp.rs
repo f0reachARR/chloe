@@ -103,6 +103,11 @@ impl Store {
         rows.iter().map(grant).collect()
     }
 
+    /// The store for the OAuth authorization server, loaded from this database.
+    pub async fn oauth_store(&self) -> Result<OAuthStore, Error> {
+        OAuthStore::open(self.pool().clone()).await
+    }
+
     /// Deletes one of the user's grants. Its tokens stop working at once (the grant is gone), and
     /// [`OAuthStore::revoke_subject`] removes them.
     pub async fn delete_mcp_grant(&self, login: &str, id: i64) -> Result<bool, Error> {

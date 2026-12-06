@@ -50,6 +50,8 @@ pub struct Shared {
     pub keys: GitHubKeys,
     pub controller: Controller<Backend>,
     pub github: Option<Arc<GitHubApp>>,
+    /// The MCP server for chat AIs, when `[api] public_url` is set.
+    pub mcp: Option<Arc<crate::mcp::Mcp>>,
 }
 
 impl Shared {

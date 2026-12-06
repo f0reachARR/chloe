@@ -1239,6 +1239,58 @@ pub async fn list_tokens(shared: &Shared, login: &str) -> Result<Vec<ApiToken>> 
     Ok(shared.controller.store().api_tokens(login).await?)
 }
 
+/// A chat AI's access to one workspace through the MCP server.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct McpGrantInfo {
+    pub id: i64,
+    pub client_id: String,
+    pub client_name: Option<String>,
+    /// The workspace's name, as in `ssh <login>+<name>@...`.
+    pub workspace: String,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+pub async fn list_mcp_grants(shared: &Shared, login: &str) -> Result<Vec<McpGrantInfo>> {
+    let store = shared.controller.store();
+    let mut infos = Vec::new();
+    for grant in store.mcp_grants(login).await? {
+        let workspace = match store.get(grant.workspace_id).await? {
+            Some(ws) => ws.display_name(),
+            None => continue,
+        };
+        infos.push(McpGrantInfo {
+            id: grant.id,
+            client_id: grant.client_id,
+            client_name: grant.client_name,
+            workspace,
+            created_at: grant.created_at,
+            last_used_at: grant.last_used_at,
+        });
+    }
+    Ok(infos)
+}
+
+/// Deletes one of the user's MCP grants and revokes its tokens.
+pub async fn revoke_mcp_grant(shared: &Shared, login: &str, id: i64) -> Result<()> {
+    if !shared
+        .controller
+        .store()
+        .delete_mcp_grant(login, id)
+        .await?
+    {
+        return Err(Error::NotFound(format!("no such MCP access: {id}")));
+    }
+    if let Some(mcp) = &shared.mcp {
+        // The grant is gone, so its tokens are refused already; this removes them.
+        if let Err(e) = mcp.revoke_grant(id).await {
+            tracing::warn!("failed to remove the tokens of MCP grant {id}: {e:#}");
+        }
+    }
+    tracing::info!(target: "audit", login, grant = id, "MCP access revoked");
+    Ok(())
+}
+
 pub async fn revoke_token(shared: &Shared, login: &str, id: i64) -> Result<()> {
     if shared
         .controller

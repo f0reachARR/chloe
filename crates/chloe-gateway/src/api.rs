@@ -182,6 +182,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/api/v1/policy-rules", get(policy_rules))
         .route("/api/v1/tokens", get(list_tokens).post(create_token))
         .route("/api/v1/tokens/{id}", delete(revoke_token))
+        .route("/api/v1/mcp-grants", get(list_mcp_grants))
+        .route("/api/v1/mcp-grants/{id}", delete(revoke_mcp_grant))
         .route("/api/v1/asks", get(list_asks))
         .route("/api/v1/asks/{id}", get(show_ask))
         .route("/api/v1/asks/{id}/answer", post(answer_ask))
@@ -200,7 +202,7 @@ pub fn router(shared: Arc<Shared>) -> Router {
         show_workspace_policy, set_workspace_policy, remove_workspace_policy, workspace_rules,
         policy_scopes, policy_rules, show_own_policy,
         set_own_policy, remove_own_policy, show_policy, set_policy, remove_policy, list_tokens,
-        create_token, revoke_token, list_asks, show_ask, answer_ask, terminal::open, workspace_ports,
+        create_token, revoke_token, list_mcp_grants, revoke_mcp_grant, list_asks, show_ask, answer_ask, terminal::open, workspace_ports,
         unpublish_port,
         web::methods, web::github_start, web::link, web::logout,
     ),
@@ -1295,6 +1297,24 @@ async fn revoke_token(
     Path(id): Path<i64>,
 ) -> Result<Response, ops::Error> {
     ops::revoke_token(&shared, &caller.login, id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[utoipa::path(get, path = "/api/v1/mcp-grants", tag = "mcp", description = "Chat AIs you allowed to operate a workspace through the MCP server.", responses((status = 200, body = Vec<ops::McpGrantInfo>), (status = "4XX", description = "誤り", body = ErrorBody), (status = "5XX", description = "ゲートウェイの誤り", body = ErrorBody)))]
+async fn list_mcp_grants(
+    State(shared): State<Arc<Shared>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, ops::Error> {
+    Ok(Json(ops::list_mcp_grants(&shared, &caller.login).await?).into_response())
+}
+
+#[utoipa::path(delete, path = "/api/v1/mcp-grants/{id}", tag = "mcp", description = "Revokes the access and its tokens at once.", params(("id" = i64, Path)), responses((status = 204), (status = "4XX", description = "誤り", body = ErrorBody), (status = "5XX", description = "ゲートウェイの誤り", body = ErrorBody)))]
+async fn revoke_mcp_grant(
+    State(shared): State<Arc<Shared>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<i64>,
+) -> Result<Response, ops::Error> {
+    ops::revoke_mcp_grant(&shared, &caller.login, id).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

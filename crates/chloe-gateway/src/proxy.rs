@@ -468,7 +468,15 @@ pub(crate) async fn start(
 }
 
 /// ログインのあとに開く。ログインの前に開こうとしたポートがあればそこへ、なければ画面へ送る。
-pub(crate) async fn resume(headers: HeaderMap) -> Response {
+pub(crate) async fn resume(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> Response {
+    // An MCP client's authorization request that was waiting for the sign-in comes first.
+    if let Some(target) = crate::mcp::oauth_resume(&headers) {
+        let mut response = Redirect::to(&target).into_response();
+        if let Some(clear) = crate::mcp::clear_resume_cookie(&shared) {
+            response.headers_mut().append(header::SET_COOKIE, clear);
+        }
+        return response;
+    }
     match web::cookie_value(&headers, RETURN_COOKIE).filter(|v| !v.is_empty()) {
         Some(query) if !query.contains(|c: char| c.is_control() || c == '#') => {
             Redirect::to(&format!("/api/auth/proxy?{query}")).into_response()
