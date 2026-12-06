@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/f0reachARR/chloe/compare/v0.6.0...v0.6.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* stop the web UI from answering MCP, OAuth and unknown paths ([#24](https://github.com/f0reachARR/chloe/issues/24)) ([0614b1e](https://github.com/f0reachARR/chloe/commit/0614b1e8e10f5051bf3231769680b8bdd6d99abc))
+
 ## [0.6.0](https://github.com/f0reachARR/chloe/compare/v0.5.0...v0.6.0) (2026-12-06)
 
 
