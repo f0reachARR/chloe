@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/f0reachARR/chloe/compare/v0.8.0...v0.8.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **gateway:** serve /mcp statelessly so clients cannot lose a session ([#34](https://github.com/f0reachARR/chloe/issues/34)) ([eff6e24](https://github.com/f0reachARR/chloe/commit/eff6e246d4d612b6d25e5b40c80151902e333db9))
+
 ## [0.8.0](https://github.com/f0reachARR/chloe/compare/v0.7.0...v0.8.0) (2026-12-07)
 
 
