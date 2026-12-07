@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/f0reachARR/chloe/compare/v0.7.0...v0.8.0) (2026-12-07)
+
+
+### Features
+
+* **runner:** allow internal destinations from runner namespaces ([#32](https://github.com/f0reachARR/chloe/issues/32)) ([07fcbe7](https://github.com/f0reachARR/chloe/commit/07fcbe797b43583fa44a4d0a1c6eb829b5348846))
+
 ## [0.7.0](https://github.com/f0reachARR/chloe/compare/v0.6.3...v0.7.0) (2026-12-07)
 
 
