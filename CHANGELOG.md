@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/f0reachARR/chloe/compare/v0.6.3...v0.7.0) (2026-12-07)
+
+
+### Features
+
+* **gateway:** add file and port tools to the chat AI MCP server ([#30](https://github.com/f0reachARR/chloe/issues/30)) ([64d36ef](https://github.com/f0reachARR/chloe/commit/64d36efd31eeae108aa3b87804ce252049af3856))
+
 ## [0.6.3](https://github.com/f0reachARR/chloe/compare/v0.6.2...v0.6.3) (2026-12-06)
 
 
