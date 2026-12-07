@@ -103,6 +103,10 @@ pub fn router(shared: Arc<Shared>) -> Router {
 /// parse one. The session manager primes request-wise streams (everything after `initialize`)
 /// from its own setting, so both have to be off
 /// (<https://github.com/modelcontextprotocol/rust-sdk/issues/1492>).
+///
+/// It is stateless: no `Mcp-Session-Id` is issued, so a client that closes a session or keeps one
+/// across a gateway restart or the idle timeout cannot hit "Session with server terminated"
+/// (Gemini does). No tool sends server-initiated messages, so nothing needs a session.
 fn streamable_service<S, F>(
     factory: F,
     hosts: Vec<String>,
@@ -118,6 +122,7 @@ where
         Arc::new(sessions),
         StreamableHttpServerConfig::default()
             .with_allowed_hosts(hosts)
+            .with_legacy_session_mode(false)
             .with_sse_retry(None),
     )
 }
@@ -1051,7 +1056,8 @@ mod tests {
         }
     }
 
-    /// Gemini's connector cannot parse an SSE priming event, on `initialize` or after it.
+    /// Gemini's connector cannot parse an SSE priming event, on `initialize` or after it, and
+    /// cannot survive a session the server forgets, so `/mcp` issues no session.
     #[tokio::test]
     async fn streams_carry_no_priming_event() {
         let app = Router::new().route_service(
@@ -1087,17 +1093,14 @@ mod tests {
         )
         .await
         .unwrap();
-        let session = initialize.headers()["mcp-session-id"]
-            .to_str()
-            .unwrap()
-            .to_string();
+        assert!(initialize.headers().get("mcp-session-id").is_none());
         let body = initialize.text().await.unwrap();
         assert!(body.starts_with("data: {"), "{body:?}");
         assert!(!body.contains("retry:"), "{body:?}");
 
         let initialized = post(
             serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-            Some(&session),
+            None,
         )
         .await
         .unwrap();
@@ -1105,7 +1108,7 @@ mod tests {
 
         let list = post(
             serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-            Some(&session),
+            None,
         )
         .await
         .unwrap();
