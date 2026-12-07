@@ -56,8 +56,9 @@ export function ConsentPage({ request }: { request: string }) {
         workspace&apos;s shell for you.
       </Text>
       <Text size="sm">
-        It will be able to run any command in the workspace you choose, read what its terminals
-        show, and start its VM. It does not see secret values.
+        It will be able to run any command in the workspace you choose, read and write its files,
+        read what its terminals show, publish its servers to members&apos; browsers, and start its
+        VM. It does not see secret values.
       </Text>
       {workspaces.length === 0 ? (
         <Alert color="yellow">You have no workspaces. Create one first.</Alert>

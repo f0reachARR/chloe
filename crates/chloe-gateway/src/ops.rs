@@ -355,7 +355,8 @@ pub async fn workspace_ports(
     Ok((ws, ports))
 }
 
-/// ポートの公開を取り消す。公開は VM の中からしかできないが、取り消しはメンバーならできる。
+/// ポートの公開を取り消す。公開は VM の中 (と、ワークスペースに結びついた MCP) からしかできないが、
+/// 取り消しはメンバーならできる。
 pub async fn unpublish_port(
     shared: &Shared,
     login: &str,

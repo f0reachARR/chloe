@@ -485,7 +485,7 @@ Remote forwarding (`-R`) is not supported yet.
 ## Open servers in the VM from a browser
 
 If the gateway has it enabled ([Installation](install.md#open-servers-running-in-the-vm)), you can open HTTP(S) servers running inside the VM without SSH port forwarding, even from a smartphone browser.
-Only ports published inside the VM can be opened.
+Only published ports can be opened: publish them inside the VM as below, or from a chat AI over MCP (`port_publish`).
 
 ```sh
 chloe-ask port publish 5173            # prints the URL (https://k3x7q2m5vbtd.chloe-preview.example.net/)
@@ -514,6 +514,7 @@ If the server is not running, you get 502.
 
 The same operation is registered with Claude Code and Codex as an MCP tool (`publish_port`).
 After having an agent start a server, you can ask it to publish the port and give you the URL.
+A chat AI connected over MCP can publish ports too (`port_publish`, see [Operate a workspace from a chat AI](#operate-a-workspace-from-a-chat-ai-mcp)).
 
 From outside the VM, you can list and unpublish published ports (links also appear on the workspace card in the web UI).
 
@@ -540,12 +541,17 @@ The tools:
 | `session_send`, `session_keys` | Types text (followed by Enter) or presses keys (`ctrl+c`, `up`, `enter`, ...) in a session |
 | `session_read` | Reads the session's screen or scrollback as plain text; `after` returns only what is new |
 | `session_wait` | Waits until the shell is back at its prompt, or until a pattern appears, and returns the output |
+| `file_read` | Reads a UTF-8 text file: up to `limit` lines (2000 by default, at most 256 KiB) from line `offset`. A relative path is taken from `/workspace`. Starts a stopped VM, like the other file and shell tools |
+| `file_write` | Creates a text file, or replaces its whole content (at most 1 MiB), creating missing directories |
+| `port_publish`, `port_list`, `port_unpublish` | Publishes a server in the VM and returns its URL, lists published ports, or unpublishes one, as `chloe-ask port` does (see [Open servers in the VM from a browser](#open-servers-in-the-vm-from-a-browser)). Does not start a stopped VM |
 
 - Sessions and the commands that `exec` started keep running when the chat AI disconnects, until they finish or the VM stops. While a command runs in a session or a job runs, the VM counts as busy and is not stopped (a session waiting at its prompt does not count).
 - Starting a stopped VM takes about a minute. Clients that support MCP tasks get long calls (starting the VM, `exec`, `session_wait`) as tasks; others get an answer within about 50 seconds that says how to keep waiting.
+- Files are read and written as the VM's user (`user`), with the same owner and permissions as a shell would give them. Only regular files are read or written; for binary files, use `exec` (for example with `base64`). A write replaces the file in place, so a write that fails partway can leave it cut short.
+- The URL that `port_publish` returns opens only in a browser signed in to chloe as a member of the workspace; the chat AI itself cannot fetch it, and checks the server with `exec` (`curl localhost:PORT`) instead.
 - The exit code of the last command in a session comes from the shell's prompt (`/etc/profile.d/zz-chloe-shell-session.sh`); a shell that replaces `PROMPT_COMMAND` loses it.
 - The chat AI gets the same placeholders as any shell in the VM, never secret values. Output from the VM is untrusted text; it may try to instruct the chat AI, so allow only clients you trust and watch what they do.
-- Each tool call is written to the audit log (`MCP tool call`) with the user, the access, the workspace, the tool, and its input (the command or typed text, cut at 1000 characters). Output is not recorded.
+- Each tool call is written to the audit log (`MCP tool call`) with the user, the access, the workspace, the tool, and its input (the command or typed text, cut at 1000 characters; for `file_write`, the path and the size). Output and file content are not recorded.
 
 List and revoke the access you granted in Connections in the web UI, over SSH, or with the admin API's `/api/v1/mcp-grants`.
 Revoking takes effect at once.
