@@ -175,6 +175,7 @@ The parts of the runner unit that run as root also read it, so make it writable 
 | `CHLOE_GUEST_DIR` | Directory with the kernel and root filesystem |
 | `CHLOE_EGRESS_BIN` | `chloe-egress` binary |
 | `CHLOE_NET_POOL` | Addresses for the veth pairs connecting runner network namespaces to the host (default `10.250.0.0/16`). Each runner uses a /30, so a /16 allows up to 16384 runners at once. Choose a range that does not overlap the host's networks |
+| `CHLOE_ALLOW_INTERNAL` | Internal destinations runners may reach despite the private-address drop, as `ADDR[/LEN]:PORT` (TCP) separated by commas or spaces. Empty by default. See [Reaching internal APIs](install.md#reaching-internal-apis) |
 
 A host can have only one runner configuration (because the unit reads this file).
 

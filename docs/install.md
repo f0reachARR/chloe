@@ -151,10 +151,20 @@ veth addresses are allocated as one /30 per runner from `CHLOE_NET_POOL` in `/et
 
 - Drop traffic from namespaces to the host (protecting the control plane's internal API, sshd, and so on).
 - Drop forwarding from namespaces to private addresses (RFC1918 and so on). The proxy does not check destination addresses, so even if a user's rule allows a name that resolves to an internal address, it is stopped here. DNS (port 53) is let through, however, because the upstream DNS server is often on the LAN.
+  To let workspaces reach specific internal APIs, list them in `CHLOE_ALLOW_INTERNAL` in `/etc/chloe/runner.env` (see [Reaching internal APIs](#reaching-internal-apis)).
 - Drop forwarding between namespaces.
 
 For upstream DNS, if the host uses systemd-resolved, the servers listed in `/run/systemd/resolve/resolv.conf` are used (`127.0.0.53` is not reachable from inside the namespace).
 Otherwise, `/etc/resolv.conf` is used.
+
+### Reaching internal APIs
+
+Set `CHLOE_ALLOW_INTERNAL` in `/etc/chloe/runner.env` to a comma- or space-separated list of `ADDR[/LEN]:PORT` (TCP), for example `CHLOE_ALLOW_INTERNAL="10.1.2.3:443,10.1.4.0/24:8080"`.
+`chloe-host-net` accepts forwarded traffic from runner namespaces to these destinations before the private-address drop.
+Apply the change with `sudo systemctl reload chloe-host-net`; a malformed entry makes the reload fail and leaves the current rules in place.
+
+- The list applies to every workspace on the host. Which workspace may call which name is still decided by its egress allowlist, so add the internal host name there too (and make DNS resolve it).
+- Traffic to the host itself and between namespaces stays blocked, so an API on the chloe host cannot be allowed this way.
 
 Watch out for the following.
 

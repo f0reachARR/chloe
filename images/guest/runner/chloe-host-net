@@ -9,11 +9,42 @@
 #   - namespace からプライベートアドレスへの転送を落とす。egress は宛先のアドレスを確かめないので、
 #     内部のアドレスに解決される名前を許すと、ここで止める。ただし DNS (53 番) は通す。上流の
 #     DNS サーバーが LAN の中にあることが多いためである。
+#     CHLOE_ALLOW_INTERNAL に挙げた宛先 (ADDR[/LEN]:PORT を空白かカンマで区切る) だけは、この前に通す。
 #   - namespace 同士の転送を落とす。
 #   - 外へ出るときに masquerade する。
 set -eu
 
 pool="${CHLOE_NET_POOL:-10.250.0.0/16}"
+
+# CHLOE_ALLOW_INTERNAL の各項目 (ADDR[/LEN]:PORT) を、プライベートアドレスの drop の前に置く accept に変える。
+# nft の入力に混ざらないよう、使える文字を数字と . / だけに絞る。誤りがあれば、規則を置き直さずに止める。
+allow_rules=""
+# down では読まない (設定が誤っていても止められるように)。
+allow_list=""
+[ "${1:-}" = up ] && allow_list="$(printf '%s' "${CHLOE_ALLOW_INTERNAL:-}" | tr ',' ' ')"
+for entry in $allow_list; do
+    case "$entry" in
+    *:*) ;;
+    *)
+        echo "CHLOE_ALLOW_INTERNAL: '$entry' must be ADDR[/LEN]:PORT" >&2
+        exit 2
+        ;;
+    esac
+    addr="${entry%:*}"
+    port="${entry##*:}"
+    case "$addr$port" in
+    "" | *[!0-9./]*)
+        echo "CHLOE_ALLOW_INTERNAL: invalid entry '$entry'" >&2
+        exit 2
+        ;;
+    esac
+    if [ -z "$addr" ] || [ -z "$port" ] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+        echo "CHLOE_ALLOW_INTERNAL: invalid entry '$entry'" >&2
+        exit 2
+    fi
+    allow_rules="$allow_rules
+        iifname \"cw*\" ip daddr $addr tcp dport $port counter accept"
+done
 
 case "${1:-}" in
 up)
@@ -32,6 +63,7 @@ table inet chloe-host {
         iifname "cw*" oifname "cw*" counter drop
         iifname "cw*" meta nfproto ipv6 counter drop
         iifname "cw*" meta l4proto { tcp, udp } th dport 53 accept
+$allow_rules
         iifname "cw*" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } counter drop
         iifname "cw*" accept
         oifname "cw*" ct state established,related accept

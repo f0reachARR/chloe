@@ -131,6 +131,10 @@ check netns-to-host "blocked" in_host sh -c "ip netns exec chloe-$alice_key time
 docker_gw="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$host")"
 check netns-to-private "blocked" in_host sh -c "ip netns exec chloe-$alice_key timeout 5 bash -c 'exec 3<>/dev/tcp/$docker_gw/22' 2>/dev/null && echo reached || echo blocked"
 check private-dropped "dropped" in_host sh -c "nft list chain inet chloe-host forward | grep 'ip daddr' | grep -qE 'packets [1-9]' && echo dropped"
+# CHLOE_ALLOW_INTERNAL に挙げた宛先だけは通る。確かめたあとは、runner.env の設定で置き直す。
+check allow-internal "reached" in_host sh -c "CHLOE_ALLOW_INTERNAL=$docker_gw:22 /usr/local/lib/chloe/runner/chloe-host-net up && ip netns exec chloe-$alice_key timeout 5 bash -c 'exec 3<>/dev/tcp/$docker_gw/22' 2>/dev/null && echo reached || echo blocked"
+check allow-internal-bad-entry "must be ADDR" in_host sh -c "CHLOE_ALLOW_INTERNAL=10.0.0.1 /usr/local/lib/chloe/runner/chloe-host-net up 2>&1 || true"
+check allow-internal-reset "blocked" in_host sh -c "systemctl reload chloe-host-net && ip netns exec chloe-$alice_key timeout 5 bash -c 'exec 3<>/dev/tcp/$docker_gw/22' 2>/dev/null && echo reached || echo blocked"
 check netns-to-internet "reached" in_host sh -c "ip netns exec chloe-$alice_key curl -s -o /dev/null --max-time 10 https://httpbin.org/get && echo reached || echo blocked"
 
 section "updating a running runner"
